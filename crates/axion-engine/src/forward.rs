@@ -531,11 +531,47 @@ impl LlamaModel {
         }
     }
 
-    pub fn decode_token(&self, token_id: usize) -> String {
+    pub fn decode_token_bytes(&self, token_id: usize) -> Vec<u8> {
         let Some(raw) = self.tokens.get(token_id) else {
-            return String::new();
+            return Vec::new();
         };
-        raw.replace(['Ġ', '▁'], " ").replace('Ċ', "\n")
+        if raw.contains('▁') {
+            return raw.replace('▁', " ").into_bytes();
+        }
+        let mut bytes = Vec::with_capacity(raw.len());
+        for ch in raw.chars() {
+            let cp = ch as u32;
+            let b = match cp {
+                0x21..=0x7e | 0xa1..=0xac | 0xae..=0xff => Some(cp as u8),
+                0x100..=0x143 => {
+                    let mut idx = 0x100u32;
+                    let mut found = None;
+                    for candidate in 0u32..=255 {
+                        if matches!(candidate, 0x21..=0x7e | 0xa1..=0xac | 0xae..=0xff) {
+                            continue;
+                        }
+                        if idx == cp {
+                            found = Some(candidate as u8);
+                            break;
+                        }
+                        idx += 1;
+                    }
+                    found
+                }
+                _ => None,
+            };
+            if let Some(byte) = b {
+                bytes.push(byte);
+            } else {
+                let mut tmp = [0u8; 4];
+                bytes.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+            }
+        }
+        bytes
+    }
+
+    pub fn decode_token(&self, token_id: usize) -> String {
+        String::from_utf8_lossy(&self.decode_token_bytes(token_id)).into_owned()
     }
 }
 

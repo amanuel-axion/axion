@@ -24,10 +24,29 @@ impl HardwareProfile {
 
     /// Returns the highest tier that runs comfortably on this machine right now.
     pub fn recommended_tier(&self) -> ModelTier {
-        if self.total_ram_gb >= 12.0 {
+        if self.total_ram_gb >= 52.0 {
+            ModelTier::B70
+        } else if self.total_ram_gb >= 26.0 {
+            ModelTier::B32
+        } else if self.total_ram_gb >= 18.0 {
+            ModelTier::B14
+        } else if self.total_ram_gb >= 10.0 {
             ModelTier::B8
         } else {
             ModelTier::B3
+        }
+    }
+
+    /// Suggests a safe default KV-cache context window for this machine's RAM.
+    pub fn recommended_context(&self) -> usize {
+        if self.total_ram_gb >= 48.0 {
+            4096
+        } else if self.total_ram_gb >= 24.0 {
+            2048
+        } else if self.total_ram_gb >= 12.0 {
+            1024
+        } else {
+            512
         }
     }
 }
@@ -52,6 +71,9 @@ fn read_meminfo_gb() -> Option<(f64, f64)> {
 pub enum ModelTier {
     B3,
     B8,
+    B14,
+    B32,
+    B70,
 }
 
 impl ModelTier {
@@ -59,6 +81,9 @@ impl ModelTier {
         match self {
             ModelTier::B3 => "3B",
             ModelTier::B8 => "8B",
+            ModelTier::B14 => "14B",
+            ModelTier::B32 => "32B",
+            ModelTier::B70 => "70B",
         }
     }
 }
@@ -75,7 +100,7 @@ pub struct ModelSpec {
     pub best_for: &'static str,
 }
 
-/// Extensible catalog: focused on 3B and 8B for v0.1.
+/// Adaptive model catalog spanning 8 GB laptops up to 64 GB workstations.
 pub fn default_catalog() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
@@ -96,27 +121,57 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             min_ram_gb: 4.0,
             approx_disk_gb: 2.0,
             arch: "qwen2",
-            best_for: "Multilingual & compact coding",
+            best_for: "Compact coding & multilingual",
         },
         ModelSpec {
-            id: "llama-3.1-8b-q4",
+            id: "llama-3.1-8b-q8",
             display_name: "Llama 3.1 8B Instruct",
             tier: ModelTier::B8,
-            quant: "Q4_K_M",
+            quant: "Q8_0",
             min_ram_gb: 10.0,
-            approx_disk_gb: 4.9,
+            approx_disk_gb: 8.0,
             arch: "llama",
-            best_for: "Higher-quality reasoning & writing",
+            best_for: "Runs today in Axion v0.1 (Q8_0)",
         },
         ModelSpec {
             id: "qwen2.5-7b-q4",
             display_name: "Qwen 2.5 7B Instruct",
             tier: ModelTier::B8,
             quant: "Q4_K_M",
-            min_ram_gb: 10.0,
+            min_ram_gb: 8.0,
             approx_disk_gb: 4.7,
             arch: "qwen2",
             best_for: "Strong coding & structured answers",
+        },
+        ModelSpec {
+            id: "qwen2.5-14b-q4",
+            display_name: "Qwen 2.5 14B Instruct",
+            tier: ModelTier::B14,
+            quant: "Q4_K_M",
+            min_ram_gb: 16.0,
+            approx_disk_gb: 9.0,
+            arch: "qwen2",
+            best_for: "Balanced reasoning for 24-32 GB PCs",
+        },
+        ModelSpec {
+            id: "qwen2.5-32b-q4",
+            display_name: "Qwen 2.5 32B Instruct",
+            tier: ModelTier::B32,
+            quant: "Q4_K_M",
+            min_ram_gb: 26.0,
+            approx_disk_gb: 19.8,
+            arch: "qwen2",
+            best_for: "High-accuracy local work on 32 GB+ PCs",
+        },
+        ModelSpec {
+            id: "llama-3.3-70b-q4",
+            display_name: "Llama 3.3 70B Instruct",
+            tier: ModelTier::B70,
+            quant: "Q4_K_M",
+            min_ram_gb: 52.0,
+            approx_disk_gb: 42.5,
+            arch: "llama",
+            best_for: "Flagship local quality on 64 GB+ PCs",
         },
     ]
 }
@@ -214,20 +269,22 @@ impl ChatTemplate {
 mod tests {
     use super::*;
 
+    fn hw(ram: f64) -> HardwareProfile {
+        HardwareProfile {
+            cpu_cores: 12,
+            total_ram_gb: ram,
+            available_ram_gb: ram * 0.85,
+        }
+    }
+
     #[test]
     fn recommends_correct_tier_from_ram() {
-        let small = HardwareProfile {
-            cpu_cores: 4,
-            total_ram_gb: 8.0,
-            available_ram_gb: 5.0,
-        };
-        let big = HardwareProfile {
-            cpu_cores: 12,
-            total_ram_gb: 16.0,
-            available_ram_gb: 12.0,
-        };
-        assert_eq!(small.recommended_tier(), ModelTier::B3);
-        assert_eq!(big.recommended_tier(), ModelTier::B8);
+        assert_eq!(hw(8.0).recommended_tier(), ModelTier::B3);
+        assert_eq!(hw(12.7).recommended_tier(), ModelTier::B8);
+        assert_eq!(hw(20.0).recommended_tier(), ModelTier::B14);
+        assert_eq!(hw(32.0).recommended_tier(), ModelTier::B32);
+        assert_eq!(hw(64.0).recommended_tier(), ModelTier::B70);
+        assert_eq!(hw(64.0).recommended_context(), 4096);
     }
 
     #[test]

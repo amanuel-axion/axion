@@ -49,16 +49,12 @@ enum Commands {
     Run {
         path: PathBuf,
         prompt: String,
-        /// Maximum number of tokens to generate
         #[arg(long, default_value_t = 256)]
         max_tokens: usize,
-        /// Maximum sequence length for the KV cache
         #[arg(long, default_value_t = 512)]
         max_seq: usize,
-        /// Raw completion mode (skip chat template wrapping)
         #[arg(long)]
         raw: bool,
-        /// System prompt for chat mode
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
     },
@@ -72,6 +68,39 @@ enum Commands {
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
     },
+}
+
+fn flush_utf8(buf: &mut Vec<u8>) -> Result<()> {
+    loop {
+        match std::str::from_utf8(buf) {
+            Ok(valid) => {
+                if !valid.is_empty() {
+                    print!("{valid}");
+                    io::stdout().flush()?;
+                    buf.clear();
+                }
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    let valid = std::str::from_utf8(&buf[..valid_up_to])?;
+                    print!("{valid}");
+                    io::stdout().flush()?;
+                    buf.drain(..valid_up_to);
+                }
+                if let Some(bad_len) = err.error_len() {
+                    print!("\u{FFFD}");
+                    io::stdout().flush()?;
+                    buf.drain(..bad_len);
+                } else {
+                    // Wait for the rest of a split multi-byte UTF-8 sequence (e.g. emoji)
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn generate(
@@ -95,6 +124,7 @@ fn generate(
     }
 
     let mut generated = 0usize;
+    let mut utf8_buf: Vec<u8> = Vec::with_capacity(16);
     let gen_start = Instant::now();
     for _ in 0..max_tokens {
         if pos >= model.max_seq_len {
@@ -104,11 +134,15 @@ fn generate(
         if model.is_stop_token(next_id) {
             break;
         }
-        print!("{}", model.decode_token(next_id));
-        io::stdout().flush()?;
+        utf8_buf.extend_from_slice(&model.decode_token_bytes(next_id));
+        flush_utf8(&mut utf8_buf)?;
         generated += 1;
         model.forward_token(next_id, pos, state);
         pos += 1;
+    }
+    if !utf8_buf.is_empty() {
+        print!("{}", String::from_utf8_lossy(&utf8_buf));
+        io::stdout().flush()?;
     }
     println!();
     Ok((generated, gen_start.elapsed().as_secs_f64()))
@@ -124,6 +158,7 @@ fn main() -> Result<()> {
             println!("Total RAM:        {:.1} GB", hw.total_ram_gb);
             println!("Available RAM:    {:.1} GB", hw.available_ram_gb);
             println!("Recommended tier: {}", hw.recommended_tier().label());
+            println!("Suggested ctx:    {}", hw.recommended_context());
         }
         Commands::Models => {
             let hw = HardwareProfile::detect();
