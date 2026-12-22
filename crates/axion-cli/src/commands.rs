@@ -1,0 +1,265 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{bail, Result};
+use axion_core::{default_catalog, evaluate_fit, ChatTemplate, HardwareProfile};
+use axion_engine::gguf::{blake3_file, inspect_gguf_file};
+use axion_engine::runtime::{argmax, InferenceSession, LlamaModel};
+
+use crate::output::{fmt_opt_u64, GenerationStats, Utf8StreamWriter};
+
+pub fn cmd_doctor() -> Result<()> {
+    let hw = HardwareProfile::detect();
+    let mut out = io::stdout().lock();
+    writeln!(out, "CPU cores:        {}", hw.cpu_cores)?;
+    writeln!(out, "Total RAM:        {:.1} GB", hw.total_ram_gb)?;
+    writeln!(out, "Available RAM:    {:.1} GB", hw.available_ram_gb)?;
+    writeln!(out, "Recommended tier: {}", hw.recommended_tier().label())?;
+    writeln!(out, "Suggested ctx:    {}", hw.recommended_context())?;
+    Ok(())
+}
+
+pub fn cmd_models() -> Result<()> {
+    let hw = HardwareProfile::detect();
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Detected PC: {} cores, {:.1} GB RAM (recommended tier: {})\n",
+        hw.cpu_cores,
+        hw.total_ram_gb,
+        hw.recommended_tier().label()
+    )?;
+    for spec in default_catalog() {
+        let fit = evaluate_fit(&hw, &spec);
+        writeln!(
+            out,
+            "[{:<8}] [{:<7}] {:<24} {:<3} {:<6} ~{:.1} GB disk  - {}",
+            fit.label(),
+            spec.support.label(),
+            spec.display_name,
+            spec.tier.label(),
+            spec.quant,
+            spec.approx_disk_gb,
+            spec.best_for
+        )?;
+    }
+    Ok(())
+}
+
+pub fn cmd_inspect(path: &Path, hash: bool) -> Result<()> {
+    let info = inspect_gguf_file(path)?;
+    let tpl = ChatTemplate::detect(
+        &info.architecture,
+        info.name.as_deref(),
+        info.chat_template.as_deref(),
+    );
+    let mut out = io::stdout().lock();
+    writeln!(out, "File:          {}", path.display())?;
+    writeln!(out, "Size:          {:.1} MB", info.file_size_mb)?;
+    writeln!(out, "GGUF version:  {}", info.version)?;
+    writeln!(out, "Tensors:       {}", info.tensor_count)?;
+    writeln!(
+        out,
+        "Data offset:   {} (align {})",
+        info.data_offset, info.alignment
+    )?;
+    writeln!(out, "Architecture:  {}", info.architecture)?;
+    if let Some(name) = info.name {
+        writeln!(out, "Model name:    {name}")?;
+    }
+    writeln!(out, "Layers:        {}", fmt_opt_u64(info.block_count))?;
+    writeln!(out, "Embedding:     {}", fmt_opt_u64(info.embedding_length))?;
+    writeln!(out, "Heads:         {}", fmt_opt_u64(info.head_count))?;
+    writeln!(out, "Context len:   {}", fmt_opt_u64(info.context_length))?;
+    writeln!(
+        out,
+        "Chat template: {} (embedded in GGUF: {})",
+        tpl.name(),
+        info.chat_template.is_some()
+    )?;
+    if hash {
+        writeln!(out, "BLAKE3:        {}", blake3_file(path)?)?;
+    }
+    Ok(())
+}
+
+pub fn cmd_tensors(path: &Path, limit: usize) -> Result<()> {
+    let info = inspect_gguf_file(path)?;
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for t in &info.tensors {
+        *counts.entry(t.type_name()).or_insert(0) += 1;
+    }
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{} ({} tensors, data_offset={}):",
+        path.display(),
+        info.tensor_count,
+        info.data_offset
+    )?;
+    let summary: Vec<String> = counts.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    writeln!(out, "Quant types: {}\n", summary.join(", "))?;
+    for t in info.tensors.iter().take(limit) {
+        writeln!(
+            out,
+            "  {:<36} {:<6} dims={:?} offset={}",
+            t.name,
+            t.type_name(),
+            t.dims,
+            t.offset
+        )?;
+    }
+    Ok(())
+}
+
+pub fn cmd_template(arch: &str, prompt: &str, system: &str) -> Result<()> {
+    let tpl = ChatTemplate::detect_from_arch(arch);
+    let mut out = io::stdout().lock();
+    write!(out, "{}", tpl.format_single_turn(system, prompt))?;
+    Ok(())
+}
+
+fn generate<W: Write>(
+    model: &LlamaModel,
+    session: &mut InferenceSession<'_>,
+    writer: &mut Utf8StreamWriter<W>,
+    formatted_prompt: &str,
+    max_tokens: usize,
+) -> Result<(usize, std::time::Duration)> {
+    session.reset();
+    let prompt_ids = model.tokenizer.encode(formatted_prompt);
+    if prompt_ids.is_empty() {
+        bail!("prompt encoded to 0 tokens");
+    }
+
+    let mut last_next = 0usize;
+    for &id in &prompt_ids {
+        if session.position() >= model.max_seq_len {
+            break;
+        }
+        let logits = session.forward(id)?;
+        last_next = argmax(logits);
+    }
+
+    let mut generated = 0usize;
+    let gen_start = Instant::now();
+    for _ in 0..max_tokens {
+        if session.position() >= model.max_seq_len {
+            break;
+        }
+        if model.tokenizer.is_stop_token(last_next) {
+            break;
+        }
+        writer.push_bytes(&model.tokenizer.decode_token_bytes(last_next))?;
+        generated += 1;
+        let logits = session.forward(last_next)?;
+        last_next = argmax(logits);
+    }
+    writer.finish()?;
+    Ok((generated, gen_start.elapsed()))
+}
+
+pub fn cmd_run(
+    path: &Path,
+    prompt: &str,
+    max_tokens: usize,
+    max_seq: usize,
+    raw: bool,
+    system: &str,
+) -> Result<()> {
+    let model = LlamaModel::load(path, max_seq)?;
+    let mut session = model.new_session();
+    let tpl = ChatTemplate::detect(
+        &model.summary.architecture,
+        model.summary.name.as_deref(),
+        model.summary.chat_template.as_deref(),
+    );
+    let input: Cow<'_, str> = if raw {
+        Cow::Borrowed(prompt)
+    } else {
+        Cow::Owned(tpl.format_single_turn(system, prompt))
+    };
+
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Loaded {} ({}L, {}d, {}h/{}kv, template={})",
+        model.summary.name.as_deref().unwrap_or("unknown"),
+        model.n_layers,
+        model.dim,
+        model.n_heads,
+        model.n_kv_heads,
+        if raw { "raw" } else { tpl.name() }
+    )?;
+    if raw {
+        write!(out, "{prompt}")?;
+        out.flush()?;
+    }
+
+    let t0 = Instant::now();
+    let mut stream = Utf8StreamWriter::new(&mut out);
+    let (generated, gen_elapsed) = generate(&model, &mut session, &mut stream, &input, max_tokens)?;
+    drop(stream);
+
+    let stats = GenerationStats {
+        tokens: generated,
+        gen_elapsed,
+        total_elapsed: Some(t0.elapsed()),
+    };
+    writeln!(out, "\n{stats}")?;
+    Ok(())
+}
+
+pub fn cmd_chat(path: &Path, max_tokens: usize, max_seq: usize, system: &str) -> Result<()> {
+    let model = LlamaModel::load(path, max_seq)?;
+    let mut session = model.new_session();
+    let tpl = ChatTemplate::detect(
+        &model.summary.architecture,
+        model.summary.name.as_deref(),
+        model.summary.chat_template.as_deref(),
+    );
+
+    let stdin = io::stdin();
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "Loaded {} (template={}). Type 'exit' to quit.\n",
+        model.summary.name.as_deref().unwrap_or("unknown"),
+        tpl.name()
+    )?;
+
+    loop {
+        write!(out, "you> ")?;
+        out.flush()?;
+        let mut line = String::new();
+        if stdin.lock().read_line(&mut line)? == 0 {
+            break;
+        }
+        let msg = line.trim();
+        if msg.is_empty() {
+            continue;
+        }
+        if msg.eq_ignore_ascii_case("exit") || msg.eq_ignore_ascii_case("quit") {
+            break;
+        }
+
+        write!(out, "axion> ")?;
+        out.flush()?;
+        let formatted = tpl.format_single_turn(system, msg);
+        let mut stream = Utf8StreamWriter::new(&mut out);
+        let (generated, gen_elapsed) =
+            generate(&model, &mut session, &mut stream, &formatted, max_tokens)?;
+        drop(stream);
+
+        let stats = GenerationStats {
+            tokens: generated,
+            gen_elapsed,
+            total_elapsed: None,
+        };
+        writeln!(out, "{stats}\n")?;
+    }
+    Ok(())
+}
