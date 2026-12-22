@@ -12,7 +12,7 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -25,14 +25,10 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: axion
             archive: axion-x86_64-unknown-linux-gnu.tar.gz
-          - os: macos-latest
+          - os: macos-14
             target: aarch64-apple-darwin
             bin: axion
             archive: axion-aarch64-apple-darwin.tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin: axion
-            archive: axion-x86_64-apple-darwin.tar.gz
 
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +42,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -la "target/${{ matrix.target }}/release"
           tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
       - name: Package (Windows)
         if: runner.os == 'Windows'
