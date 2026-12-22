@@ -12,6 +12,7 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -42,8 +43,11 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p axion-cli
       - name: Package (Unix)
         if: runner.os != 'Windows'
+        shell: bash
         run: |
-          tar -czf ${{ matrix.archive }} -C target/${{ matrix.target }}/release${{ matrix.bin }}
+          set -euo pipefail
+          ls -la "target/${{ matrix.target }}/release"
+          tar -czf "${{ matrix.archive }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
