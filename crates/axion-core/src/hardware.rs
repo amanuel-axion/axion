@@ -12,9 +12,10 @@ pub struct HardwareProfile {
 }
 
 impl HardwareProfile {
+    #[must_use]
     pub fn detect() -> Self {
         let cpu_cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let (total_ram_gb, available_ram_gb) = read_meminfo_gb().unwrap_or((0.0, 0.0));
+        let (total_ram_gb, available_ram_gb) = read_system_ram_gb().unwrap_or((0.0, 0.0));
         Self {
             cpu_cores,
             total_ram_gb,
@@ -22,6 +23,7 @@ impl HardwareProfile {
         }
     }
 
+    #[must_use]
     pub fn recommended_tier(&self) -> ModelTier {
         if self.total_ram_gb >= 52.0 {
             ModelTier::B70
@@ -36,6 +38,7 @@ impl HardwareProfile {
         }
     }
 
+    #[must_use]
     pub fn recommended_context(&self) -> usize {
         if self.total_ram_gb >= 48.0 {
             4096
@@ -49,7 +52,33 @@ impl HardwareProfile {
     }
 }
 
-fn read_meminfo_gb() -> Option<(f64, f64)> {
+#[allow(clippy::cast_precision_loss)]
+fn kb_to_gb(kb: u64) -> f64 {
+    kb as f64 / (1024.0 * 1024.0)
+}
+
+#[cfg(target_os = "windows")]
+fn read_system_ram_gb() -> Option<(f64, f64)> {
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "$os = Get-CimInstance Win32_OperatingSystem; Write-Output \"$($os.TotalVisibleMemorySize) $($os.FreePhysicalMemory)\"",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let mut parts = text.split_whitespace();
+    let total_kb = parts.next()?.parse::<u64>().ok()?;
+    let avail_kb = parts.next()?.parse::<u64>().ok().unwrap_or(total_kb);
+    Some((kb_to_gb(total_kb), kb_to_gb(avail_kb)))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_system_ram_gb() -> Option<(f64, f64)> {
     let content = fs::read_to_string("/proc/meminfo").ok()?;
     let mut total_kb: Option<u64> = None;
     let mut avail_kb: Option<u64> = None;
@@ -61,7 +90,6 @@ fn read_meminfo_gb() -> Option<(f64, f64)> {
         }
     }
     let total_val = total_kb?;
-    let total = total_val as f64 / (1024.0 * 1024.0);
-    let avail = avail_kb.unwrap_or(total_val) as f64 / (1024.0 * 1024.0);
-    Some((total, avail))
+    let avail_val = avail_kb.unwrap_or(total_val);
+    Some((kb_to_gb(total_val), kb_to_gb(avail_val)))
 }

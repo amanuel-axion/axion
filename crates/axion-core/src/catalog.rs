@@ -12,6 +12,7 @@ pub enum ModelTier {
 }
 
 impl ModelTier {
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::B3 => "3B",
@@ -30,6 +31,7 @@ pub enum ModelSupport {
 }
 
 impl ModelSupport {
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Supported => "READY",
@@ -51,6 +53,7 @@ pub struct ModelSpec {
     pub best_for: &'static str,
 }
 
+#[must_use]
 pub fn default_catalog() -> Vec<ModelSpec> {
     vec![
         ModelSpec {
@@ -80,11 +83,11 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             display_name: "Llama 3.2 3B Instruct",
             tier: ModelTier::B3,
             quant: "Q4_K_M",
-            support: ModelSupport::Planned,
+            support: ModelSupport::Supported,
             min_ram_gb: 4.0,
             approx_disk_gb: 2.0,
             arch: "llama",
-            best_for: "Awaiting Q4_K_M kernel support",
+            best_for: "Low-RAM laptops (Q4_K/Q6_K kernels)",
         },
         ModelSpec {
             id: "qwen2.5-7b-q4",
@@ -95,7 +98,7 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             min_ram_gb: 8.0,
             approx_disk_gb: 4.7,
             arch: "qwen2",
-            best_for: "Awaiting Q4_K_M kernel support",
+            best_for: "Awaiting Qwen2 attention bias support",
         },
         ModelSpec {
             id: "qwen2.5-14b-q4",
@@ -106,7 +109,7 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             min_ram_gb: 16.0,
             approx_disk_gb: 9.0,
             arch: "qwen2",
-            best_for: "24-32 GB PCs (awaiting Q4_K_M)",
+            best_for: "24-32 GB PCs (awaiting Qwen2 bias)",
         },
         ModelSpec {
             id: "qwen2.5-32b-q4",
@@ -117,18 +120,18 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             min_ram_gb: 26.0,
             approx_disk_gb: 19.8,
             arch: "qwen2",
-            best_for: "32 GB+ PCs (awaiting Q4_K_M)",
+            best_for: "32 GB+ PCs (awaiting Qwen2 bias)",
         },
         ModelSpec {
             id: "llama-3.3-70b-q4",
             display_name: "Llama 3.3 70B Instruct",
             tier: ModelTier::B70,
             quant: "Q4_K_M",
-            support: ModelSupport::Planned,
+            support: ModelSupport::Supported,
             min_ram_gb: 52.0,
             approx_disk_gb: 42.5,
             arch: "llama",
-            best_for: "64 GB+ PCs (awaiting Q4_K_M)",
+            best_for: "64 GB+ PCs (Q4_K/Q6_K kernels)",
         },
     ]
 }
@@ -141,6 +144,7 @@ pub enum FitStatus {
 }
 
 impl FitStatus {
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::BestFit => "BEST FIT",
@@ -150,6 +154,7 @@ impl FitStatus {
     }
 }
 
+#[must_use]
 pub fn evaluate_fit(hw: &HardwareProfile, spec: &ModelSpec) -> FitStatus {
     if hw.total_ram_gb < spec.min_ram_gb {
         FitStatus::TightOrTooBig
