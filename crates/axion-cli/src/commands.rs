@@ -11,6 +11,7 @@ use axion_core::{
 use axion_engine::gguf::{blake3_file, inspect_gguf_file};
 use axion_engine::runtime::{sample_token, InferenceSession, LlamaModel, SamplerConfig};
 
+use crate::config::{config_path, ModelConfig};
 use crate::output::{fmt_opt_u64, GenerationStats, Utf8StreamWriter};
 
 pub fn cmd_doctor() -> Result<()> {
@@ -48,6 +49,38 @@ pub fn cmd_models() -> Result<()> {
             spec.best_for
         )?;
     }
+
+    let cfg = ModelConfig::load();
+    if cfg.default_model.is_some() || !cfg.aliases.is_empty() {
+        writeln!(out, "\nSaved local models ({}):", config_path().display())?;
+        if let Some(def) = &cfg.default_model {
+            writeln!(out, "  default -> {}", def.display())?;
+        }
+        for (alias, path) in &cfg.aliases {
+            writeln!(out, "  {alias:<7} -> {}", path.display())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn cmd_use(path: &Path, name: Option<&str>) -> Result<()> {
+    if !path.exists() {
+        bail!("model file not found: {}", path.display());
+    }
+    let mut cfg = ModelConfig::load();
+    cfg.set_model(path, name);
+    cfg.save()?;
+    let mut out = io::stdout().lock();
+    if let Some(alias) = name {
+        writeln!(
+            out,
+            "Saved alias '{alias}' and set default -> {}",
+            path.display()
+        )?;
+    } else {
+        writeln!(out, "Set default model -> {}", path.display())?;
+    }
+    writeln!(out, "Now just run: axion")?;
     Ok(())
 }
 
@@ -182,7 +215,6 @@ fn fit_history_prompt(
         if token_len <= budget || history.len() <= 2 {
             return formatted;
         }
-        // Preserve system message at index 0 and drop oldest (user, assistant) pair.
         history.remove(1);
         if history.len() > 2 && history[1].role == ChatRole::Assistant {
             history.remove(1);
@@ -191,7 +223,7 @@ fn fit_history_prompt(
 }
 
 pub fn cmd_run(
-    path: &Path,
+    target: &str,
     prompt: &str,
     max_tokens: usize,
     max_seq: usize,
@@ -199,7 +231,11 @@ pub fn cmd_run(
     system: &str,
     sampler: SamplerConfig,
 ) -> Result<()> {
-    let model = LlamaModel::load(path, max_seq)?;
+    let cfg = ModelConfig::load();
+    let path = cfg
+        .resolve(Some(target))
+        .ok_or_else(|| anyhow::anyhow!("no model found for '{target}'"))?;
+    let model = LlamaModel::load(&path, max_seq)?;
     let mut session = model.new_session();
     let tpl = ChatTemplate::detect(
         &model.summary.architecture,
@@ -254,15 +290,19 @@ pub fn cmd_run(
 }
 
 pub fn cmd_chat(
-    path: &Path,
+    target: Option<&str>,
     max_tokens: usize,
     max_seq: usize,
     system: &str,
     sampler: SamplerConfig,
 ) -> Result<()> {
-    let model = LlamaModel::load(path, max_seq)?;
-    let mut session = model.new_session();
-    let tpl = ChatTemplate::detect(
+    let cfg = ModelConfig::load();
+    let Some(initial_path) = cfg.resolve(target) else {
+        bail!("no default model set yet. Save one with: axion use <path/to/model.gguf> --name 3b");
+    };
+
+    let mut model = LlamaModel::load(&initial_path, max_seq)?;
+    let mut tpl = ChatTemplate::detect(
         &model.summary.architecture,
         model.summary.name.as_deref(),
         model.summary.chat_template.as_deref(),
@@ -278,7 +318,7 @@ pub fn cmd_chat(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Loaded {} (template={}, temp={:.2}, top_p={:.2}). Commands: /clear, /history, exit\n",
+        "Loaded {} (template={}, temp={:.2}, top_p={:.2}).\nCommands: /models, /switch <alias|path>, /history, /clear, exit\n",
         model.summary.name.as_deref().unwrap_or("unknown"),
         tpl.name(),
         sampler.temperature,
@@ -301,13 +341,57 @@ pub fn cmd_chat(
         }
         if msg == "/clear" {
             history.truncate(1);
-            session.reset();
             writeln!(out, "[history cleared]\n")?;
             continue;
         }
         if msg == "/history" {
             let turns = history.len().saturating_sub(1) / 2;
             writeln!(out, "[{turns} completed turn(s) in context]\n")?;
+            continue;
+        }
+        if msg == "/models" {
+            let fresh = ModelConfig::load();
+            if fresh.aliases.is_empty() && fresh.default_model.is_none() {
+                writeln!(
+                    out,
+                    "[no saved aliases yet — use: axion use <file.gguf> --name 8b]\n"
+                )?;
+            } else {
+                if let Some(def) = &fresh.default_model {
+                    writeln!(out, "  default -> {}", def.display())?;
+                }
+                for (alias, path) in &fresh.aliases {
+                    writeln!(out, "  {alias:<7} -> {}", path.display())?;
+                }
+                writeln!(out)?;
+            }
+            continue;
+        }
+        if let Some(next_target) = msg.strip_prefix("/switch ").map(str::trim) {
+            let fresh = ModelConfig::load();
+            let Some(next_path) = fresh.resolve(Some(next_target)) else {
+                writeln!(out, "[unknown model '{next_target}']\n")?;
+                continue;
+            };
+            match LlamaModel::load(&next_path, max_seq) {
+                Ok(new_model) => {
+                    tpl = ChatTemplate::detect(
+                        &new_model.summary.architecture,
+                        new_model.summary.name.as_deref(),
+                        new_model.summary.chat_template.as_deref(),
+                    );
+                    model = new_model;
+                    writeln!(
+                        out,
+                        "[switched to {} (template={})]\n",
+                        model.summary.name.as_deref().unwrap_or("unknown"),
+                        tpl.name()
+                    )?;
+                }
+                Err(err) => {
+                    writeln!(out, "[failed to load {}: {err}]\n", next_path.display())?;
+                }
+            }
             continue;
         }
 
@@ -319,6 +403,7 @@ pub fn cmd_chat(
 
         write!(out, "axion> ")?;
         out.flush()?;
+        let mut session = model.new_session();
         let mut stream = Utf8StreamWriter::new(&mut out);
         let (generated, gen_elapsed, reply) = generate(
             &model,

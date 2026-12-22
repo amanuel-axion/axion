@@ -1,4 +1,5 @@
 mod commands;
+mod config;
 mod output;
 
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use clap::{Parser, Subcommand};
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -24,6 +25,12 @@ enum Commands {
     Doctor,
     /// List model catalog with hardware fit and current support status
     Models,
+    /// Save a default local `.gguf` model (and optional alias like `3b` or `8b`)
+    Use {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Memory-map and inspect a real GGUF model file
     Inspect {
         path: PathBuf,
@@ -45,7 +52,7 @@ enum Commands {
     },
     /// Run a real `Q8_0`, `Q4_K`, or `Q6_K` GGUF model and stream the full answer
     Run {
-        path: PathBuf,
+        path: String,
         prompt: String,
         #[arg(long, default_value_t = 256)]
         max_tokens: usize,
@@ -64,7 +71,7 @@ enum Commands {
     },
     /// Interactive multi-turn chat session in your terminal
     Chat {
-        path: PathBuf,
+        path: Option<String>,
         #[arg(long, default_value_t = 256)]
         max_tokens: usize,
         #[arg(long, default_value_t = 1024)]
@@ -82,9 +89,19 @@ enum Commands {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        return commands::cmd_chat(
+            None,
+            256,
+            1024,
+            "You are a helpful, concise assistant.",
+            SamplerConfig::default(),
+        );
+    };
+    match command {
         Commands::Doctor => commands::cmd_doctor(),
         Commands::Models => commands::cmd_models(),
+        Commands::Use { path, name } => commands::cmd_use(&path, name.as_deref()),
         Commands::Inspect { path, hash } => commands::cmd_inspect(&path, hash),
         Commands::Tensors { path, limit } => commands::cmd_tensors(&path, limit),
         Commands::Template {
@@ -124,7 +141,7 @@ fn main() -> Result<()> {
                 top_p,
                 seed,
             };
-            commands::cmd_chat(&path, max_tokens, max_seq, &system, sampler)
+            commands::cmd_chat(path.as_deref(), max_tokens, max_seq, &system, sampler)
         }
     }
 }

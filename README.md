@@ -40,31 +40,43 @@ cargo build --release
 ## Quick start
 
 ```bash
-# 1. Detect CPU cores, RAM, and recommended model tier
-axion doctor
+# 1. Save a local Llama .gguf model once (optional short alias: 3b, 8b, etc.)
+axion use ~/Downloads/model.gguf --name 3b
 
-# 2. Check model catalog fit against your machine
-axion models
-
-# 3. Inspect a local GGUF file and its tensor quantization types
-axion inspect path/to/model.gguf
-axion tensors path/to/model.gguf --limit 12
-
-# 4. Run a single prompt (streams output token by token)
-axion run path/to/model.gguf "Explain Rust ownership in 3 bullet points." --max-tokens 128
-
-# 5. Optional temperature / top-p sampling
-axion run path/to/model.gguf "Give 2 short tips for debugging." --temperature 0.7 --top-p 0.9 --seed 42
-
-# 6. Multi-turn interactive terminal chat (/history, /clear, exit)
-axion chat path/to/model.gguf --max-tokens 256
+# 2. Launch chat anytime by just typing:
+axion
 ```
 
-### Where do I get a `.gguf` file?
+Want to add an 8B model too and swap whenever you want?
 
-Auto-downloading (`axion pull`) is next on the roadmap. For now, download any Llama-architecture `Q8_0` or `Q4_K_M` `.gguf` file locally and pass its path to `axion run` or `axion chat`.
+```bash
+axion use ~/Downloads/llama31-8b-q8.gguf --name 8b
+axion chat 8b
+```
 
-> **Note:** Qwen2 models (`qwen2.5-*`) are marked `[PLANNED]` in `axion models` until Qwen2 attention bias tensors (`attn_q/k/v.bias`) are wired into the loader.
+Inside chat:
+- `/models` — show your saved models
+- `/switch 3b` or `/switch 8b` — swap models live without restarting
+- `/clear` — reset conversation memory
+- `/history` — show turn count
+- `exit` — quit
+
+> **Need a model file?** Auto-download (`axion pull`) is next on the roadmap. For now, download any Llama `Q8_0` or `Q4_K_M` `.gguf` file and save it with `axion use`.
+
+## All commands
+
+| Command | What it does |
+| --- | --- |
+| `axion` | Open full multi-turn chat with your default model |
+| `axion use <file.gguf> --name <alias>` | Save a default model and optional alias (`1b`, `3b`, `8b`) |
+| `axion chat [alias\|file.gguf]` | Start chat with a specific model or alias |
+| `axion run <alias\|file.gguf> "prompt"` | Ask one question and exit |
+| `axion doctor` | Show CPU cores, RAM, and recommended model tier |
+| `axion models` | List model catalog fit and your saved local models |
+| `axion inspect <file.gguf>` | View GGUF metadata and chat template |
+| `axion tensors <file.gguf>` | Show quantization types and tensor list |
+
+Optional flags for `chat` and `run`: `--max-tokens 256`, `--temperature 0.7`, `--top-p 0.9`, `--seed 42`.
 
 ## Measured CPU benchmarks
 
