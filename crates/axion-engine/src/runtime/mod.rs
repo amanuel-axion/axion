@@ -1,4 +1,5 @@
 pub mod pool;
+pub mod sampling;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -11,30 +12,45 @@ use memmap2::Mmap;
 use crate::error::{EngineError, EngineResult};
 use crate::gguf::types::GgmlType;
 use crate::gguf::{parse_gguf_with_vocab, GgufSummary, TensorInfo};
+use crate::kernels::q4_k::{
+    dequantize_q4_k_block, dot_q4_k_row, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS,
+};
+use crate::kernels::q6_k::{
+    dequantize_q6_k_block, dot_q6_k_row, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS,
+};
 use crate::kernels::q8_0::{dequantize_q8_0_block, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
 use crate::math::{apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::runtime::pool::ThreadPool;
 use crate::tokenizer::Tokenizer;
 
+pub use crate::runtime::sampling::{argmax, sample_token, SamplerConfig};
+
+#[derive(Debug, Clone)]
+struct TensorView {
+    range: Range<usize>,
+    kind: GgmlType,
+}
+
 struct LayerWeights {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
-    attn_q: Range<usize>,
-    attn_k: Range<usize>,
-    attn_v: Range<usize>,
-    attn_output: Range<usize>,
-    ffn_gate: Range<usize>,
-    ffn_up: Range<usize>,
-    ffn_down: Range<usize>,
+    attn_q: TensorView,
+    attn_k: TensorView,
+    attn_v: TensorView,
+    attn_output: TensorView,
+    ffn_gate: TensorView,
+    ffn_up: TensorView,
+    ffn_down: TensorView,
 }
 
 pub struct LlamaModel {
     mmap: Arc<Mmap>,
     pool: Mutex<ThreadPool>,
+    n_threads: usize,
     pub summary: GgufSummary,
     pub tokenizer: Tokenizer,
-    token_embd: Range<usize>,
-    output_head: Range<usize>,
+    token_embd: TensorView,
+    output_head: TensorView,
     output_norm: Vec<f32>,
     rope_freqs: Option<Vec<f32>>,
     layers: Vec<LayerWeights>,
@@ -50,21 +66,69 @@ pub struct LlamaModel {
     pub max_seq_len: usize,
 }
 
-fn resolve_range(
+fn tensor_byte_size(name: &str, kind: GgmlType, elems: usize) -> EngineResult<usize> {
+    match kind {
+        GgmlType::F32 => elems
+            .checked_mul(4)
+            .ok_or(EngineError::Overflow("F32 byte size")),
+        GgmlType::Q8_0 => {
+            if !elems.is_multiple_of(Q8_0_BLOCK_ELEMS) {
+                return Err(EngineError::ShapeMismatch {
+                    name: name.to_string(),
+                    detail: format!("element count {elems} not divisible by {Q8_0_BLOCK_ELEMS}"),
+                });
+            }
+            (elems / Q8_0_BLOCK_ELEMS)
+                .checked_mul(Q8_0_BLOCK_BYTES)
+                .ok_or(EngineError::Overflow("Q8_0 byte size"))
+        }
+        GgmlType::Q4K => {
+            if !elems.is_multiple_of(Q4_K_BLOCK_ELEMS) {
+                return Err(EngineError::ShapeMismatch {
+                    name: name.to_string(),
+                    detail: format!("element count {elems} not divisible by {Q4_K_BLOCK_ELEMS}"),
+                });
+            }
+            (elems / Q4_K_BLOCK_ELEMS)
+                .checked_mul(Q4_K_BLOCK_BYTES)
+                .ok_or(EngineError::Overflow("Q4_K byte size"))
+        }
+        GgmlType::Q6K => {
+            if !elems.is_multiple_of(Q6_K_BLOCK_ELEMS) {
+                return Err(EngineError::ShapeMismatch {
+                    name: name.to_string(),
+                    detail: format!("element count {elems} not divisible by {Q6_K_BLOCK_ELEMS}"),
+                });
+            }
+            (elems / Q6_K_BLOCK_ELEMS)
+                .checked_mul(Q6_K_BLOCK_BYTES)
+                .ok_or(EngineError::Overflow("Q6_K byte size"))
+        }
+        other => Err(EngineError::UnsupportedTensorType {
+            name: name.to_string(),
+            found: other.as_u32(),
+            expected: GgmlType::Q4K.as_u32(),
+        }),
+    }
+}
+
+fn resolve_quant_tensor(
     map: &HashMap<String, TensorInfo>,
     data_offset: usize,
     file_len: usize,
     name: &str,
-    expected_type: GgmlType,
-) -> EngineResult<Range<usize>> {
+) -> EngineResult<TensorView> {
     let info = map
         .get(name)
         .ok_or_else(|| EngineError::TensorNotFound(name.to_string()))?;
-    if info.ggml_type != expected_type {
+    if !matches!(
+        info.ggml_type,
+        GgmlType::Q8_0 | GgmlType::Q4K | GgmlType::Q6K
+    ) {
         return Err(EngineError::UnsupportedTensorType {
             name: name.to_string(),
             found: info.ggml_type.as_u32(),
-            expected: expected_type.as_u32(),
+            expected: GgmlType::Q4K.as_u32(),
         });
     }
     let off = usize::try_from(info.offset).map_err(|_| EngineError::Overflow("tensor offset"))?;
@@ -80,30 +144,49 @@ fn resolve_range(
             .ok_or(EngineError::Overflow("tensor elems"))?;
     }
 
-    let nbytes = match expected_type {
-        GgmlType::F32 => elems
-            .checked_mul(4)
-            .ok_or(EngineError::Overflow("F32 byte size"))?,
-        GgmlType::Q8_0 => {
-            if !elems.is_multiple_of(Q8_0_BLOCK_ELEMS) {
-                return Err(EngineError::ShapeMismatch {
-                    name: name.to_string(),
-                    detail: format!("element count {elems} not divisible by 32"),
-                });
-            }
-            (elems / Q8_0_BLOCK_ELEMS)
-                .checked_mul(Q8_0_BLOCK_BYTES)
-                .ok_or(EngineError::Overflow("Q8_0 byte size"))?
-        }
-        other => {
-            return Err(EngineError::UnsupportedTensorType {
-                name: name.to_string(),
-                found: other.as_u32(),
-                expected: GgmlType::Q8_0.as_u32(),
-            });
-        }
-    };
+    let nbytes = tensor_byte_size(name, info.ggml_type, elems)?;
+    let end = start
+        .checked_add(nbytes)
+        .ok_or(EngineError::Overflow("tensor end"))?;
+    if end > file_len {
+        return Err(EngineError::UnexpectedEof);
+    }
+    Ok(TensorView {
+        range: start..end,
+        kind: info.ggml_type,
+    })
+}
 
+fn resolve_f32_range(
+    map: &HashMap<String, TensorInfo>,
+    data_offset: usize,
+    file_len: usize,
+    name: &str,
+) -> EngineResult<Range<usize>> {
+    let info = map
+        .get(name)
+        .ok_or_else(|| EngineError::TensorNotFound(name.to_string()))?;
+    if info.ggml_type != GgmlType::F32 {
+        return Err(EngineError::UnsupportedTensorType {
+            name: name.to_string(),
+            found: info.ggml_type.as_u32(),
+            expected: GgmlType::F32.as_u32(),
+        });
+    }
+    let off = usize::try_from(info.offset).map_err(|_| EngineError::Overflow("tensor offset"))?;
+    let start = data_offset
+        .checked_add(off)
+        .ok_or(EngineError::Overflow("tensor start"))?;
+
+    let mut elems = 1usize;
+    for &d in &info.dims {
+        let dim = usize::try_from(d).map_err(|_| EngineError::Overflow("tensor dim"))?;
+        elems = elems
+            .checked_mul(dim)
+            .ok_or(EngineError::Overflow("tensor elems"))?;
+    }
+
+    let nbytes = tensor_byte_size(name, GgmlType::F32, elems)?;
     let end = start
         .checked_add(nbytes)
         .ok_or(EngineError::Overflow("tensor end"))?;
@@ -120,6 +203,39 @@ fn read_f32_range(mmap: &Mmap, range: Range<usize>) -> Vec<f32> {
         out.push(f32::from_le_bytes(*chunk));
     }
     out
+}
+
+fn matmul_generic_rows(
+    data: &[u8],
+    x: &[f32],
+    out: &mut [f32],
+    row_bytes: usize,
+    n_threads: usize,
+    dot_row: fn(&[u8], &[f32]) -> f32,
+) {
+    let rows = out.len();
+    if rows < 128 || n_threads <= 1 {
+        for (i, dst) in out.iter_mut().enumerate() {
+            let row = &data[i * row_bytes..(i + 1) * row_bytes];
+            *dst = dot_row(row, x);
+        }
+        return;
+    }
+
+    let workers = n_threads.min(rows);
+    let chunk = rows.div_ceil(workers);
+    std::thread::scope(|s| {
+        for (t, out_slice) in out.chunks_mut(chunk).enumerate() {
+            let start_row = t * chunk;
+            s.spawn(move || {
+                for (local, dst) in out_slice.iter_mut().enumerate() {
+                    let r = start_row + local;
+                    let row = &data[r * row_bytes..(r + 1) * row_bytes];
+                    *dst = dot_row(row, x);
+                }
+            });
+        }
+    });
 }
 
 impl LlamaModel {
@@ -179,34 +295,16 @@ impl LlamaModel {
 
         let d_off = summary.data_offset;
         let f_len = mmap.len();
-        let token_embd = resolve_range(
-            &tensor_map,
-            d_off,
-            f_len,
-            "token_embd.weight",
-            GgmlType::Q8_0,
-        )?;
+        let token_embd = resolve_quant_tensor(&tensor_map, d_off, f_len, "token_embd.weight")?;
         let output_head = if tensor_map.contains_key("output.weight") {
-            resolve_range(&tensor_map, d_off, f_len, "output.weight", GgmlType::Q8_0)?
+            resolve_quant_tensor(&tensor_map, d_off, f_len, "output.weight")?
         } else {
             token_embd.clone()
         };
-        let norm_range = resolve_range(
-            &tensor_map,
-            d_off,
-            f_len,
-            "output_norm.weight",
-            GgmlType::F32,
-        )?;
+        let norm_range = resolve_f32_range(&tensor_map, d_off, f_len, "output_norm.weight")?;
         let output_norm = read_f32_range(&mmap, norm_range);
         let rope_freqs = if tensor_map.contains_key("rope_freqs.weight") {
-            let rf = resolve_range(
-                &tensor_map,
-                d_off,
-                f_len,
-                "rope_freqs.weight",
-                GgmlType::F32,
-            )?;
+            let rf = resolve_f32_range(&tensor_map, d_off, f_len, "rope_freqs.weight")?;
             Some(read_f32_range(&mmap, rf))
         } else {
             None
@@ -214,71 +312,62 @@ impl LlamaModel {
 
         let mut layers = Vec::with_capacity(n_layers);
         for l in 0..n_layers {
-            let an = resolve_range(
+            let an = resolve_f32_range(
                 &tensor_map,
                 d_off,
                 f_len,
                 &format!("blk.{l}.attn_norm.weight"),
-                GgmlType::F32,
             )?;
-            let fnm = resolve_range(
+            let fnm = resolve_f32_range(
                 &tensor_map,
                 d_off,
                 f_len,
                 &format!("blk.{l}.ffn_norm.weight"),
-                GgmlType::F32,
             )?;
             layers.push(LayerWeights {
                 attn_norm: read_f32_range(&mmap, an),
                 ffn_norm: read_f32_range(&mmap, fnm),
-                attn_q: resolve_range(
+                attn_q: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_q.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                attn_k: resolve_range(
+                attn_k: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_k.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                attn_v: resolve_range(
+                attn_v: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_v.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                attn_output: resolve_range(
+                attn_output: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_output.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                ffn_gate: resolve_range(
+                ffn_gate: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.ffn_gate.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                ffn_up: resolve_range(
+                ffn_up: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.ffn_up.weight"),
-                    GgmlType::Q8_0,
                 )?,
-                ffn_down: resolve_range(
+                ffn_down: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.ffn_down.weight"),
-                    GgmlType::Q8_0,
                 )?,
             });
         }
@@ -295,6 +384,7 @@ impl LlamaModel {
         Ok(Self {
             mmap,
             pool,
+            n_threads,
             summary,
             tokenizer,
             token_embd,
@@ -338,21 +428,63 @@ impl LlamaModel {
     }
 
     fn embed_token(&self, token_id: usize, out: &mut [f32]) {
-        let bytes = &self.mmap[self.token_embd.clone()];
-        let row_bytes = (self.dim / Q8_0_BLOCK_ELEMS) * Q8_0_BLOCK_BYTES;
-        let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
-        for b in 0..(self.dim / Q8_0_BLOCK_ELEMS) {
-            let block = &row[b * Q8_0_BLOCK_BYTES..(b + 1) * Q8_0_BLOCK_BYTES];
-            dequantize_q8_0_block(
-                block,
-                &mut out[b * Q8_0_BLOCK_ELEMS..(b + 1) * Q8_0_BLOCK_ELEMS],
-            );
+        let bytes = &self.mmap[self.token_embd.range.clone()];
+        match self.token_embd.kind {
+            GgmlType::Q8_0 => {
+                let row_bytes = (self.dim / Q8_0_BLOCK_ELEMS) * Q8_0_BLOCK_BYTES;
+                let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
+                for b in 0..(self.dim / Q8_0_BLOCK_ELEMS) {
+                    let block = &row[b * Q8_0_BLOCK_BYTES..(b + 1) * Q8_0_BLOCK_BYTES];
+                    dequantize_q8_0_block(
+                        block,
+                        &mut out[b * Q8_0_BLOCK_ELEMS..(b + 1) * Q8_0_BLOCK_ELEMS],
+                    );
+                }
+            }
+            GgmlType::Q4K => {
+                let row_bytes = (self.dim / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
+                let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
+                for b in 0..(self.dim / Q4_K_BLOCK_ELEMS) {
+                    let block = &row[b * Q4_K_BLOCK_BYTES..(b + 1) * Q4_K_BLOCK_BYTES];
+                    dequantize_q4_k_block(
+                        block,
+                        &mut out[b * Q4_K_BLOCK_ELEMS..(b + 1) * Q4_K_BLOCK_ELEMS],
+                    );
+                }
+            }
+            GgmlType::Q6K => {
+                let row_bytes = (self.dim / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
+                let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
+                for b in 0..(self.dim / Q6_K_BLOCK_ELEMS) {
+                    let block = &row[b * Q6_K_BLOCK_BYTES..(b + 1) * Q6_K_BLOCK_BYTES];
+                    dequantize_q6_k_block(
+                        block,
+                        &mut out[b * Q6_K_BLOCK_ELEMS..(b + 1) * Q6_K_BLOCK_ELEMS],
+                    );
+                }
+            }
+            _ => out.fill(0.0),
         }
     }
 
-    fn matmul_q8(&self, range: &Range<usize>, x: &[f32], out: &mut [f32]) {
-        if let Ok(pool) = self.pool.lock() {
-            pool.matmul_q8(range, x, out);
+    fn matmul(&self, view: &TensorView, x: &[f32], out: &mut [f32]) {
+        match view.kind {
+            GgmlType::Q8_0 => {
+                if let Ok(pool) = self.pool.lock() {
+                    pool.matmul_q8(&view.range, x, out);
+                }
+            }
+            GgmlType::Q4K => {
+                let row_bytes = (x.len() / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
+                let data = &self.mmap[view.range.clone()];
+                matmul_generic_rows(data, x, out, row_bytes, self.n_threads, dot_q4_k_row);
+            }
+            GgmlType::Q6K => {
+                let row_bytes = (x.len() / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
+                let data = &self.mmap[view.range.clone()];
+                matmul_generic_rows(data, x, out, row_bytes, self.n_threads, dot_q6_k_row);
+            }
+            _ => out.fill(0.0),
         }
     }
 }
@@ -376,6 +508,7 @@ pub struct InferenceSession<'a> {
 }
 
 impl InferenceSession<'_> {
+    #[must_use]
     pub const fn position(&self) -> usize {
         self.pos
     }
@@ -409,9 +542,9 @@ impl InferenceSession<'_> {
 
         for (l, lw) in m.layers.iter().enumerate() {
             rmsnorm(&mut self.xb, &self.x, &lw.attn_norm, m.rms_eps);
-            m.matmul_q8(&lw.attn_q, &self.xb, &mut self.q);
-            m.matmul_q8(&lw.attn_k, &self.xb, &mut self.k_cur);
-            m.matmul_q8(&lw.attn_v, &self.xb, &mut self.v_cur);
+            m.matmul(&lw.attn_q, &self.xb, &mut self.q);
+            m.matmul(&lw.attn_k, &self.xb, &mut self.k_cur);
+            m.matmul(&lw.attn_v, &self.xb, &mut self.v_cur);
 
             for h in 0..m.n_heads {
                 let start = h * m.head_dim;
@@ -460,35 +593,27 @@ impl InferenceSession<'_> {
                 }
             }
 
-            m.matmul_q8(&lw.attn_output, &self.xb, &mut self.xb2);
+            m.matmul(&lw.attn_output, &self.xb, &mut self.xb2);
             for (dst, &delta) in self.x.iter_mut().zip(self.xb2.iter()) {
                 *dst += delta;
             }
 
             rmsnorm(&mut self.xb, &self.x, &lw.ffn_norm, m.rms_eps);
-            m.matmul_q8(&lw.ffn_gate, &self.xb, &mut self.hb);
-            m.matmul_q8(&lw.ffn_up, &self.xb, &mut self.hb2);
+            m.matmul(&lw.ffn_gate, &self.xb, &mut self.hb);
+            m.matmul(&lw.ffn_up, &self.xb, &mut self.hb2);
             for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
                 *g = silu(*g) * u;
             }
 
-            m.matmul_q8(&lw.ffn_down, &self.hb, &mut self.xb);
+            m.matmul(&lw.ffn_down, &self.hb, &mut self.xb);
             for (dst, &delta) in self.x.iter_mut().zip(self.xb.iter()) {
                 *dst += delta;
             }
         }
 
         rmsnorm(&mut self.xb, &self.x, &m.output_norm, m.rms_eps);
-        m.matmul_q8(&m.output_head, &self.xb, &mut self.logits);
+        m.matmul(&m.output_head, &self.xb, &mut self.logits);
         self.pos += 1;
         Ok(&self.logits)
     }
-}
-
-pub fn argmax(logits: &[f32]) -> usize {
-    logits
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map_or(0, |(i, _)| i)
 }

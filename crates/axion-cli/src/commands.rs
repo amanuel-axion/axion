@@ -5,9 +5,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{bail, Result};
-use axion_core::{default_catalog, evaluate_fit, ChatTemplate, HardwareProfile};
+use axion_core::{
+    default_catalog, evaluate_fit, ChatMessage, ChatRole, ChatTemplate, HardwareProfile,
+};
 use axion_engine::gguf::{blake3_file, inspect_gguf_file};
-use axion_engine::runtime::{argmax, InferenceSession, LlamaModel};
+use axion_engine::runtime::{sample_token, InferenceSession, LlamaModel, SamplerConfig};
 
 use crate::output::{fmt_opt_u64, GenerationStats, Utf8StreamWriter};
 
@@ -128,7 +130,9 @@ fn generate<W: Write>(
     writer: &mut Utf8StreamWriter<W>,
     formatted_prompt: &str,
     max_tokens: usize,
-) -> Result<(usize, std::time::Duration)> {
+    sampler: SamplerConfig,
+    rng_state: &mut u64,
+) -> Result<(usize, std::time::Duration, String)> {
     session.reset();
     let prompt_ids = model.tokenizer.encode(formatted_prompt);
     if prompt_ids.is_empty() {
@@ -141,10 +145,11 @@ fn generate<W: Write>(
             break;
         }
         let logits = session.forward(id)?;
-        last_next = argmax(logits);
+        last_next = sample_token(logits, sampler, rng_state);
     }
 
     let mut generated = 0usize;
+    let mut reply_bytes = Vec::new();
     let gen_start = Instant::now();
     for _ in 0..max_tokens {
         if session.position() >= model.max_seq_len {
@@ -153,13 +158,36 @@ fn generate<W: Write>(
         if model.tokenizer.is_stop_token(last_next) {
             break;
         }
-        writer.push_bytes(&model.tokenizer.decode_token_bytes(last_next))?;
+        let tok_bytes = model.tokenizer.decode_token_bytes(last_next);
+        reply_bytes.extend_from_slice(&tok_bytes);
+        writer.push_bytes(&tok_bytes)?;
         generated += 1;
         let logits = session.forward(last_next)?;
-        last_next = argmax(logits);
+        last_next = sample_token(logits, sampler, rng_state);
     }
     writer.finish()?;
-    Ok((generated, gen_start.elapsed()))
+    let reply_text = String::from_utf8_lossy(&reply_bytes).into_owned();
+    Ok((generated, gen_start.elapsed(), reply_text))
+}
+
+fn fit_history_prompt(
+    model: &LlamaModel,
+    tpl: ChatTemplate,
+    history: &mut Vec<ChatMessage>,
+) -> String {
+    let budget = model.max_seq_len.saturating_sub(16);
+    loop {
+        let formatted = tpl.format_multi_turn(history);
+        let token_len = model.tokenizer.encode(&formatted).len();
+        if token_len <= budget || history.len() <= 2 {
+            return formatted;
+        }
+        // Preserve system message at index 0 and drop oldest (user, assistant) pair.
+        history.remove(1);
+        if history.len() > 2 && history[1].role == ChatRole::Assistant {
+            history.remove(1);
+        }
+    }
 }
 
 pub fn cmd_run(
@@ -169,6 +197,7 @@ pub fn cmd_run(
     max_seq: usize,
     raw: bool,
     system: &str,
+    sampler: SamplerConfig,
 ) -> Result<()> {
     let model = LlamaModel::load(path, max_seq)?;
     let mut session = model.new_session();
@@ -186,13 +215,15 @@ pub fn cmd_run(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Loaded {} ({}L, {}d, {}h/{}kv, template={})",
+        "Loaded {} ({}L, {}d, {}h/{}kv, template={}, temp={:.2}, top_p={:.2})",
         model.summary.name.as_deref().unwrap_or("unknown"),
         model.n_layers,
         model.dim,
         model.n_heads,
         model.n_kv_heads,
-        if raw { "raw" } else { tpl.name() }
+        if raw { "raw" } else { tpl.name() },
+        sampler.temperature,
+        sampler.top_p
     )?;
     if raw {
         write!(out, "{prompt}")?;
@@ -200,8 +231,17 @@ pub fn cmd_run(
     }
 
     let t0 = Instant::now();
+    let mut rng_state = sampler.seed;
     let mut stream = Utf8StreamWriter::new(&mut out);
-    let (generated, gen_elapsed) = generate(&model, &mut session, &mut stream, &input, max_tokens)?;
+    let (generated, gen_elapsed, _) = generate(
+        &model,
+        &mut session,
+        &mut stream,
+        &input,
+        max_tokens,
+        sampler,
+        &mut rng_state,
+    )?;
     drop(stream);
 
     let stats = GenerationStats {
@@ -213,7 +253,13 @@ pub fn cmd_run(
     Ok(())
 }
 
-pub fn cmd_chat(path: &Path, max_tokens: usize, max_seq: usize, system: &str) -> Result<()> {
+pub fn cmd_chat(
+    path: &Path,
+    max_tokens: usize,
+    max_seq: usize,
+    system: &str,
+    sampler: SamplerConfig,
+) -> Result<()> {
     let model = LlamaModel::load(path, max_seq)?;
     let mut session = model.new_session();
     let tpl = ChatTemplate::detect(
@@ -222,13 +268,21 @@ pub fn cmd_chat(path: &Path, max_tokens: usize, max_seq: usize, system: &str) ->
         model.summary.chat_template.as_deref(),
     );
 
+    let mut history = vec![ChatMessage {
+        role: ChatRole::System,
+        content: system.to_string(),
+    }];
+    let mut rng_state = sampler.seed;
+
     let stdin = io::stdin();
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "Loaded {} (template={}). Type 'exit' to quit.\n",
+        "Loaded {} (template={}, temp={:.2}, top_p={:.2}). Commands: /clear, /history, exit\n",
         model.summary.name.as_deref().unwrap_or("unknown"),
-        tpl.name()
+        tpl.name(),
+        sampler.temperature,
+        sampler.top_p
     )?;
 
     loop {
@@ -245,14 +299,42 @@ pub fn cmd_chat(path: &Path, max_tokens: usize, max_seq: usize, system: &str) ->
         if msg.eq_ignore_ascii_case("exit") || msg.eq_ignore_ascii_case("quit") {
             break;
         }
+        if msg == "/clear" {
+            history.truncate(1);
+            session.reset();
+            writeln!(out, "[history cleared]\n")?;
+            continue;
+        }
+        if msg == "/history" {
+            let turns = history.len().saturating_sub(1) / 2;
+            writeln!(out, "[{turns} completed turn(s) in context]\n")?;
+            continue;
+        }
+
+        history.push(ChatMessage {
+            role: ChatRole::User,
+            content: msg.to_string(),
+        });
+        let formatted = fit_history_prompt(&model, tpl, &mut history);
 
         write!(out, "axion> ")?;
         out.flush()?;
-        let formatted = tpl.format_single_turn(system, msg);
         let mut stream = Utf8StreamWriter::new(&mut out);
-        let (generated, gen_elapsed) =
-            generate(&model, &mut session, &mut stream, &formatted, max_tokens)?;
+        let (generated, gen_elapsed, reply) = generate(
+            &model,
+            &mut session,
+            &mut stream,
+            &formatted,
+            max_tokens,
+            sampler,
+            &mut rng_state,
+        )?;
         drop(stream);
+
+        history.push(ChatMessage {
+            role: ChatRole::Assistant,
+            content: reply.trim().to_string(),
+        });
 
         let stats = GenerationStats {
             tokens: generated,

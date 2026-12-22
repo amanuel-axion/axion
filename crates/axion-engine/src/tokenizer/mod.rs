@@ -1,3 +1,4 @@
+pub mod bpe;
 pub mod byte_map;
 
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ pub struct Tokenizer {
 }
 
 impl Tokenizer {
+    #[must_use]
     pub fn new(
         tokens: Vec<String>,
         merges: Vec<String>,
@@ -50,6 +52,7 @@ impl Tokenizer {
         }
     }
 
+    #[must_use]
     pub fn is_stop_token(&self, token_id: usize) -> bool {
         if u32::try_from(token_id).ok() == self.eos_token_id {
             return true;
@@ -60,6 +63,7 @@ impl Tokenizer {
         )
     }
 
+    #[must_use]
     pub fn encode(&self, text: &str) -> Vec<usize> {
         let mut ids = Vec::new();
         if let Some(bos) = self.bos_token_id {
@@ -100,62 +104,10 @@ impl Tokenizer {
 
     fn encode_plain(&self, text: &str, ids: &mut Vec<usize>) {
         if !self.bpe_ranks.is_empty() {
-            self.encode_bpe(text, ids);
+            bpe::encode_bpe(text, &self.token_to_id, &self.bpe_ranks, ids);
             return;
         }
         self.encode_longest_match(text, ids);
-    }
-
-    fn encode_bpe(&self, text: &str, ids: &mut Vec<usize>) {
-        // Split on whitespace boundaries while attaching leading space to the next word (GPT-2 style).
-        let mut start = 0;
-        let bytes = text.as_bytes();
-        while start < bytes.len() {
-            let mut end = start;
-            while end < bytes.len() && bytes[end] == b' ' {
-                end += 1;
-            }
-            while end < bytes.len() && bytes[end] != b' ' {
-                end += 1;
-            }
-            let piece = &text[start..end];
-            start = end;
-            if piece.is_empty() {
-                continue;
-            }
-
-            let mut symbols: Vec<String> = piece
-                .bytes()
-                .map(|b| byte_to_gpt2_char(b).to_string())
-                .collect();
-
-            while symbols.len() >= 2 {
-                let mut best_rank = usize::MAX;
-                let mut best_idx = None;
-                for i in 0..(symbols.len() - 1) {
-                    if let Some(&rank) = self
-                        .bpe_ranks
-                        .get(&(symbols[i].clone(), symbols[i + 1].clone()))
-                    {
-                        if rank < best_rank {
-                            best_rank = rank;
-                            best_idx = Some(i);
-                        }
-                    }
-                }
-                let Some(idx) = best_idx else {
-                    break;
-                };
-                let right = symbols.remove(idx + 1);
-                symbols[idx].push_str(&right);
-            }
-
-            for sym in symbols {
-                if let Some(&id) = self.token_to_id.get(&sym) {
-                    ids.push(id);
-                }
-            }
-        }
     }
 
     fn encode_longest_match(&self, text: &str, ids: &mut Vec<usize>) {
@@ -181,6 +133,7 @@ impl Tokenizer {
         }
     }
 
+    #[must_use]
     pub fn decode_token_bytes(&self, token_id: usize) -> Vec<u8> {
         let Some(raw) = self.tokens.get(token_id) else {
             return Vec::new();
@@ -200,6 +153,7 @@ impl Tokenizer {
         bytes
     }
 
+    #[must_use]
     pub fn decode_token(&self, token_id: usize) -> String {
         String::from_utf8_lossy(&self.decode_token_bytes(token_id)).into_owned()
     }

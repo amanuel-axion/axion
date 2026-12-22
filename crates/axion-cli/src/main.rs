@@ -4,6 +4,7 @@ mod output;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use axion_engine::runtime::SamplerConfig;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -42,7 +43,7 @@ enum Commands {
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
     },
-    /// Run a real `Q8_0` GGUF model and stream the full answer
+    /// Run a real `Q8_0`, `Q4_K`, or `Q6_K` GGUF model and stream the full answer
     Run {
         path: PathBuf,
         prompt: String,
@@ -54,8 +55,14 @@ enum Commands {
         raw: bool,
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        #[arg(long, default_value_t = 0.9)]
+        top_p: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
-    /// Interactive chat session in your terminal
+    /// Interactive multi-turn chat session in your terminal
     Chat {
         path: PathBuf,
         #[arg(long, default_value_t = 256)]
@@ -64,6 +71,12 @@ enum Commands {
         max_seq: usize,
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        #[arg(long, default_value_t = 0.9)]
+        top_p: f32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
 }
 
@@ -86,12 +99,32 @@ fn main() -> Result<()> {
             max_seq,
             raw,
             system,
-        } => commands::cmd_run(&path, &prompt, max_tokens, max_seq, raw, &system),
+            temperature,
+            top_p,
+            seed,
+        } => {
+            let sampler = SamplerConfig {
+                temperature,
+                top_p,
+                seed,
+            };
+            commands::cmd_run(&path, &prompt, max_tokens, max_seq, raw, &system, sampler)
+        }
         Commands::Chat {
             path,
             max_tokens,
             max_seq,
             system,
-        } => commands::cmd_chat(&path, max_tokens, max_seq, &system),
+            temperature,
+            top_p,
+            seed,
+        } => {
+            let sampler = SamplerConfig {
+                temperature,
+                top_p,
+                seed,
+            };
+            commands::cmd_chat(&path, max_tokens, max_seq, &system, sampler)
+        }
     }
 }
