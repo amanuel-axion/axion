@@ -1,5 +1,3 @@
-use std::fs;
-
 use serde::Serialize;
 
 use crate::catalog::ModelTier;
@@ -52,6 +50,7 @@ impl HardwareProfile {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[allow(clippy::cast_precision_loss)]
 fn kb_to_gb(kb: u64) -> f64 {
     kb as f64 / (1024.0 * 1024.0)
@@ -77,9 +76,28 @@ fn read_system_ram_gb() -> Option<(f64, f64)> {
     Some((kb_to_gb(total_kb), kb_to_gb(avail_kb)))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+#[allow(clippy::cast_precision_loss)]
 fn read_system_ram_gb() -> Option<(f64, f64)> {
-    let content = fs::read_to_string("/proc/meminfo").ok()?;
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let bytes = String::from_utf8(out.stdout)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    let total_gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    Some((total_gb, total_gb))
+}
+
+#[cfg(target_os = "linux")]
+fn read_system_ram_gb() -> Option<(f64, f64)> {
+    let content = std::fs::read_to_string("/proc/meminfo").ok()?;
     let mut total_kb: Option<u64> = None;
     let mut avail_kb: Option<u64> = None;
     for line in content.lines() {
@@ -92,4 +110,9 @@ fn read_system_ram_gb() -> Option<(f64, f64)> {
     let total_val = total_kb?;
     let avail_val = avail_kb.unwrap_or(total_val);
     Some((kb_to_gb(total_val), kb_to_gb(avail_val)))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn read_system_ram_gb() -> Option<(f64, f64)> {
+    None
 }
