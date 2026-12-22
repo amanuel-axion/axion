@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.jpg" alt="axion logo" width="96" />
+</p>
+
 # axion
 
 Pure-Rust, GPU-free AI inference engine for commodity CPUs.
