@@ -48,6 +48,27 @@ pub fn apply_rope_with_freqs(head: &mut [f32], pos: usize, freq_base: f32, freqs
     }
 }
 
+/// Applies NeoX half-split RoPE (`(i, i + head_dim/2)`), used by `Qwen2` / `Qwen2.5`.
+pub fn apply_rope_neox(head: &mut [f32], pos: usize, freq_base: f32, freqs: Option<&[f32]>) {
+    let hd = head.len();
+    let half = hd / 2;
+    for i in 0..half {
+        let mut freq = 1.0f32 / freq_base.powf(((i * 2) as f32) / (hd as f32));
+        if let Some(table) = freqs {
+            if let Some(&scale) = table.get(i) {
+                if scale != 0.0 {
+                    freq /= scale;
+                }
+            }
+        }
+        let (sin_a, cos_a) = ((pos as f32) * freq).sin_cos();
+        let x0 = head[i];
+        let x1 = head[i + half];
+        head[i] = x1.mul_add(-sin_a, x0 * cos_a);
+        head[i + half] = x1.mul_add(cos_a, x0 * sin_a);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +94,15 @@ mod tests {
         let mut head = [1.0f32, 2.0, -0.5, 0.25];
         let norm_before: f32 = head.iter().map(|v| v * v).sum();
         apply_rope_with_freqs(&mut head, 7, 10_000.0, None);
+        let norm_after: f32 = head.iter().map(|v| v * v).sum();
+        assert!((norm_before - norm_after).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rope_neox_preserves_vector_norm() {
+        let mut head = [1.0f32, 2.0, -0.5, 0.25];
+        let norm_before: f32 = head.iter().map(|v| v * v).sum();
+        apply_rope_neox(&mut head, 7, 1_000_000.0, None);
         let norm_after: f32 = head.iter().map(|v| v * v).sum();
         assert!((norm_before - norm_after).abs() < 1e-5);
     }

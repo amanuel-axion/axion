@@ -19,7 +19,7 @@ use crate::kernels::q6_k::{
     dequantize_q6_k_block, dot_q6_k_row, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS,
 };
 use crate::kernels::q8_0::{dequantize_q8_0_block, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
-use crate::math::{apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
+use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::runtime::pool::ThreadPool;
 use crate::tokenizer::Tokenizer;
 
@@ -35,8 +35,11 @@ struct LayerWeights {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
     attn_q: TensorView,
+    attn_q_bias: Option<Vec<f32>>,
     attn_k: TensorView,
+    attn_k_bias: Option<Vec<f32>>,
     attn_v: TensorView,
+    attn_v_bias: Option<Vec<f32>>,
     attn_output: TensorView,
     ffn_gate: TensorView,
     ffn_up: TensorView,
@@ -64,6 +67,7 @@ pub struct LlamaModel {
     pub rms_eps: f32,
     pub rope_freq_base: f32,
     pub max_seq_len: usize,
+    use_neox_rope: bool,
 }
 
 fn tensor_byte_size(name: &str, kind: GgmlType, elems: usize) -> EngineResult<usize> {
@@ -194,6 +198,20 @@ fn resolve_f32_range(
         return Err(EngineError::UnexpectedEof);
     }
     Ok(start..end)
+}
+
+fn load_optional_f32(
+    map: &HashMap<String, TensorInfo>,
+    mmap: &Mmap,
+    data_offset: usize,
+    file_len: usize,
+    name: &str,
+) -> EngineResult<Option<Vec<f32>>> {
+    if !map.contains_key(name) {
+        return Ok(None);
+    }
+    let range = resolve_f32_range(map, data_offset, file_len, name)?;
+    Ok(Some(read_f32_range(mmap, range)))
 }
 
 fn read_f32_range(mmap: &Mmap, range: Range<usize>) -> Vec<f32> {
@@ -333,17 +351,38 @@ impl LlamaModel {
                     f_len,
                     &format!("blk.{l}.attn_q.weight"),
                 )?,
+                attn_q_bias: load_optional_f32(
+                    &tensor_map,
+                    &mmap,
+                    d_off,
+                    f_len,
+                    &format!("blk.{l}.attn_q.bias"),
+                )?,
                 attn_k: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_k.weight"),
                 )?,
+                attn_k_bias: load_optional_f32(
+                    &tensor_map,
+                    &mmap,
+                    d_off,
+                    f_len,
+                    &format!("blk.{l}.attn_k.bias"),
+                )?,
                 attn_v: resolve_quant_tensor(
                     &tensor_map,
                     d_off,
                     f_len,
                     &format!("blk.{l}.attn_v.weight"),
+                )?,
+                attn_v_bias: load_optional_f32(
+                    &tensor_map,
+                    &mmap,
+                    d_off,
+                    f_len,
+                    &format!("blk.{l}.attn_v.bias"),
                 )?,
                 attn_output: resolve_quant_tensor(
                     &tensor_map,
@@ -402,6 +441,7 @@ impl LlamaModel {
             rms_eps,
             rope_freq_base,
             max_seq_len,
+            use_neox_rope: summary.architecture.to_ascii_lowercase().contains("qwen2"),
         })
     }
 
@@ -549,12 +589,32 @@ impl InferenceSession<'_> {
         for (l, lw) in m.layers.iter().enumerate() {
             rmsnorm(&mut self.xb, &self.x, &lw.attn_norm, m.rms_eps);
             m.matmul(&lw.attn_q, &self.xb, &mut self.q);
+            if let Some(bias) = &lw.attn_q_bias {
+                for (dst, &b) in self.q.iter_mut().zip(bias.iter()) {
+                    *dst += b;
+                }
+            }
             m.matmul(&lw.attn_k, &self.xb, &mut self.k_cur);
+            if let Some(bias) = &lw.attn_k_bias {
+                for (dst, &b) in self.k_cur.iter_mut().zip(bias.iter()) {
+                    *dst += b;
+                }
+            }
             m.matmul(&lw.attn_v, &self.xb, &mut self.v_cur);
+            if let Some(bias) = &lw.attn_v_bias {
+                for (dst, &b) in self.v_cur.iter_mut().zip(bias.iter()) {
+                    *dst += b;
+                }
+            }
 
+            let rope_fn = if m.use_neox_rope {
+                apply_rope_neox
+            } else {
+                apply_rope_with_freqs
+            };
             for h in 0..m.n_heads {
                 let start = h * m.head_dim;
-                apply_rope_with_freqs(
+                rope_fn(
                     &mut self.q[start..start + m.head_dim],
                     pos,
                     m.rope_freq_base,
@@ -563,7 +623,7 @@ impl InferenceSession<'_> {
             }
             for h in 0..m.n_kv_heads {
                 let start = h * m.head_dim;
-                apply_rope_with_freqs(
+                rope_fn(
                     &mut self.k_cur[start..start + m.head_dim],
                     pos,
                     m.rope_freq_base,
