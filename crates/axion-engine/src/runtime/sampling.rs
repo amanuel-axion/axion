@@ -1,3 +1,5 @@
+const TOP_K: usize = 64;
+
 /// Sampling parameters controlling token selection.
 #[derive(Debug, Clone, Copy)]
 pub struct SamplerConfig {
@@ -34,7 +36,7 @@ const fn next_u64(state: &mut u64) -> u64 {
 
 #[allow(clippy::cast_precision_loss)]
 fn next_f32(state: &mut u64) -> f32 {
-    let bits = next_u64(state) >> 40; // 24-bit mantissa precision
+    let bits = next_u64(state) >> 40;
     (bits as f32) * (1.0f32 / 16_777_216.0f32)
 }
 
@@ -48,7 +50,7 @@ pub fn argmax(logits: &[f32]) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
-/// Samples a token ID using greedy argmax, temperature scaling, and top-p nucleus cutoff.
+/// Samples a token ID using greedy argmax, zero-allocation top-K filtering, temperature, and top-p.
 pub fn sample_token(logits: &[f32], cfg: SamplerConfig, rng_state: &mut u64) -> usize {
     if logits.is_empty() {
         return 0;
@@ -57,53 +59,72 @@ pub fn sample_token(logits: &[f32], cfg: SamplerConfig, rng_state: &mut u64) -> 
         return argmax(logits);
     }
 
+    let k = TOP_K.min(logits.len());
+    let mut top = [(0usize, f32::NEG_INFINITY); TOP_K];
+    let mut min_idx = 0usize;
+    let mut min_val = f32::NEG_INFINITY;
+
+    for (i, &val) in logits.iter().enumerate() {
+        if val > min_val {
+            top[min_idx] = (i, val);
+            let mut next_min_idx = 0usize;
+            let mut next_min_val = top[0].1;
+            for (j, &(_, cand)) in top.iter().enumerate().take(k).skip(1) {
+                if cand < next_min_val {
+                    next_min_val = cand;
+                    next_min_idx = j;
+                }
+            }
+            min_idx = next_min_idx;
+            min_val = next_min_val;
+        }
+    }
+
+    let candidates = &mut top[..k];
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let max_logit = candidates[0].1;
     let inv_temp = 1.0f32 / cfg.temperature;
-    let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut probs = [0.0f32; TOP_K];
+    let mut total = 0.0f32;
 
-    let mut probs: Vec<(usize, f32)> = logits
-        .iter()
-        .enumerate()
-        .map(|(i, &l)| (i, ((l - max_logit) * inv_temp).exp()))
-        .collect();
-
-    let total: f32 = probs.iter().map(|(_, p)| *p).sum();
+    for (p, &(_, l)) in probs.iter_mut().zip(candidates.iter()) {
+        let w = ((l - max_logit) * inv_temp).exp();
+        *p = w;
+        total += w;
+    }
     if !total.is_finite() || total <= 0.0 {
-        return argmax(logits);
+        return candidates[0].0;
     }
-    let inv_total = 1.0f32 / total;
-    for (_, p) in &mut probs {
-        *p *= inv_total;
-    }
-
-    probs.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     let top_p = if cfg.top_p.is_finite() {
         cfg.top_p.clamp(0.01, 1.0)
     } else {
         1.0
     };
+    let cutoff = total * top_p;
 
     let mut cum = 0.0f32;
     let mut keep = 0usize;
-    for &(_, p) in &probs {
+    for &p in probs.iter().take(k) {
         cum += p;
         keep += 1;
-        if cum >= top_p {
+        if cum >= cutoff {
             break;
         }
     }
-    let nucleus = &probs[..keep.max(1)];
-    let nucleus_sum: f32 = nucleus.iter().map(|(_, p)| *p).sum();
+    let keep = keep.max(1);
+    let nucleus_sum: f32 = probs.iter().take(keep).sum();
     let target = next_f32(rng_state) * nucleus_sum;
 
     let mut running = 0.0f32;
-    for &(id, p) in nucleus {
+    for (&(id, _), &p) in candidates.iter().zip(probs.iter()).take(keep) {
         running += p;
         if running >= target {
             return id;
         }
     }
-    nucleus.last().map_or(0, |(id, _)| *id)
+    candidates[keep - 1].0
 }
 
 #[cfg(test)]

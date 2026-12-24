@@ -157,6 +157,7 @@ pub fn cmd_template(arch: &str, prompt: &str, system: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate<W: Write>(
     model: &LlamaModel,
     session: &mut InferenceSession<'_>,
@@ -165,21 +166,48 @@ fn generate<W: Write>(
     max_tokens: usize,
     sampler: SamplerConfig,
     rng_state: &mut u64,
+    cached_ids: &mut Vec<usize>,
+    show_prefill: bool,
 ) -> Result<(usize, std::time::Duration, String)> {
-    session.reset();
     let prompt_ids = model.tokenizer.encode(formatted_prompt);
     if prompt_ids.is_empty() {
         bail!("prompt encoded to 0 tokens");
     }
 
+    // Reuse KV cache for matching token prefix; keep at least 1 token to compute fresh logits.
+    let raw_lcp = cached_ids
+        .iter()
+        .zip(prompt_ids.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let max_reuse = session.position().min(prompt_ids.len().saturating_sub(1));
+    let lcp = raw_lcp.min(max_reuse);
+    session.truncate(lcp);
+
+    let new_tokens = prompt_ids.len().saturating_sub(lcp);
+    if show_prefill && new_tokens >= 6 {
+        let mut stderr = io::stderr().lock();
+        let _ = write!(stderr, "[reading {new_tokens} new token(s)...]");
+        let _ = stderr.flush();
+    }
+
     let mut last_next = 0usize;
-    for &id in &prompt_ids {
+    for &id in &prompt_ids[lcp..] {
         if session.position() >= model.max_seq_len {
             break;
         }
         let logits = session.forward(id)?;
         last_next = sample_token(logits, sampler, rng_state);
     }
+
+    if show_prefill && new_tokens >= 6 {
+        let mut stderr = io::stderr().lock();
+        let _ = write!(stderr, "\r{}\r", " ".repeat(36));
+        let _ = stderr.flush();
+    }
+
+    cached_ids.clear();
+    cached_ids.extend_from_slice(&prompt_ids[..prompt_ids.len().min(model.max_seq_len)]);
 
     let mut generated = 0usize;
     let mut reply_bytes = Vec::new();
@@ -194,6 +222,7 @@ fn generate<W: Write>(
         let tok_bytes = model.tokenizer.decode_token_bytes(last_next);
         reply_bytes.extend_from_slice(&tok_bytes);
         writer.push_bytes(&tok_bytes)?;
+        cached_ids.push(last_next);
         generated += 1;
         let logits = session.forward(last_next)?;
         last_next = sample_token(logits, sampler, rng_state);
@@ -268,6 +297,7 @@ pub fn cmd_run(
 
     let t0 = Instant::now();
     let mut rng_state = sampler.seed;
+    let mut cached_ids = Vec::new();
     let mut stream = Utf8StreamWriter::new(&mut out);
     let (generated, gen_elapsed, _) = generate(
         &model,
@@ -277,6 +307,8 @@ pub fn cmd_run(
         max_tokens,
         sampler,
         &mut rng_state,
+        &mut cached_ids,
+        false,
     )?;
     drop(stream);
 
@@ -312,6 +344,8 @@ pub fn cmd_chat(
         role: ChatRole::System,
         content: system.to_string(),
     }];
+    let mut cached_ids = Vec::new();
+    let mut session_cache = model.new_session();
     let mut rng_state = sampler.seed;
 
     let stdin = io::stdin();
@@ -341,6 +375,8 @@ pub fn cmd_chat(
         }
         if msg == "/clear" {
             history.truncate(1);
+            cached_ids.clear();
+            session_cache.reset();
             writeln!(out, "[history cleared]\n")?;
             continue;
         }
@@ -375,12 +411,18 @@ pub fn cmd_chat(
             };
             match LlamaModel::load(&next_path, max_seq) {
                 Ok(new_model) => {
+                    // Drop the old session borrowing `model` before replacing `model`.
+                    let temp_session = new_model.new_session();
+                    let _ = temp_session;
                     tpl = ChatTemplate::detect(
                         &new_model.summary.architecture,
                         new_model.summary.name.as_deref(),
                         new_model.summary.chat_template.as_deref(),
                     );
+                    drop(session_cache);
                     model = new_model;
+                    session_cache = model.new_session();
+                    cached_ids.clear();
                     writeln!(
                         out,
                         "[switched to {} (template={})]\n",
@@ -403,16 +445,17 @@ pub fn cmd_chat(
 
         write!(out, "axion> ")?;
         out.flush()?;
-        let mut session = model.new_session();
         let mut stream = Utf8StreamWriter::new(&mut out);
         let (generated, gen_elapsed, reply) = generate(
             &model,
-            &mut session,
+            &mut session_cache,
             &mut stream,
             &formatted,
             max_tokens,
             sampler,
             &mut rng_state,
+            &mut cached_ids,
+            true,
         )?;
         drop(stream);
 

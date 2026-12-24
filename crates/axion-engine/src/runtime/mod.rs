@@ -517,6 +517,12 @@ impl InferenceSession<'_> {
         self.pos = 0;
     }
 
+    pub const fn truncate(&mut self, pos: usize) {
+        if pos < self.pos {
+            self.pos = pos;
+        }
+    }
+
     pub fn forward(&mut self, token_id: usize) -> EngineResult<&[f32]> {
         let m = self.model;
         if token_id >= m.vocab_size {
