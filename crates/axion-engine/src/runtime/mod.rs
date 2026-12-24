@@ -420,6 +420,7 @@ impl LlamaModel {
             summary.eos_token_id,
         );
 
+        let use_neox_rope = summary.architecture.to_ascii_lowercase().contains("qwen2");
         Ok(Self {
             mmap,
             pool,
@@ -441,7 +442,7 @@ impl LlamaModel {
             rms_eps,
             rope_freq_base,
             max_seq_len,
-            use_neox_rope: summary.architecture.to_ascii_lowercase().contains("qwen2"),
+            use_neox_rope,
         })
     }
 
