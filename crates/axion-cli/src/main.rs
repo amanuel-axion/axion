@@ -54,9 +54,9 @@ enum Commands {
     Run {
         path: String,
         prompt: String,
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default_value_t = 1024)]
         max_tokens: usize,
-        #[arg(long, default_value_t = 512)]
+        #[arg(long, default_value_t = 2048)]
         max_seq: usize,
         #[arg(long)]
         raw: bool,
@@ -72,7 +72,7 @@ enum Commands {
     /// Interactive multi-turn chat session in your terminal
     Chat {
         path: Option<String>,
-        #[arg(long, default_value_t = 256)]
+        #[arg(long, default_value_t = 1024)]
         max_tokens: usize,
         #[arg(long, default_value_t = 1024)]
         max_seq: usize,
