@@ -12,13 +12,10 @@ use memmap2::Mmap;
 use crate::error::{EngineError, EngineResult};
 use crate::gguf::types::GgmlType;
 use crate::gguf::{parse_gguf_with_vocab, GgufSummary, TensorInfo};
-use crate::kernels::q4_k::{
-    dequantize_q4_k_block, dot_q4_k_row, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS,
-};
-use crate::kernels::q6_k::{
-    dequantize_q6_k_block, dot_q6_k_row, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS,
-};
+use crate::kernels::q4_k::{dequantize_q4_k_block, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
+use crate::kernels::q6_k::{dequantize_q6_k_block, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 use crate::kernels::q8_0::{dequantize_q8_0_block, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
+use crate::kernels::q8_act::{dot_q4_k_q8_row, dot_q6_k_q8_row, quantize_activations, Q8ActBlock};
 use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::runtime::pool::ThreadPool;
 use crate::tokenizer::Tokenizer;
@@ -223,23 +220,26 @@ fn read_f32_range(mmap: &Mmap, range: Range<usize>) -> Vec<f32> {
     out
 }
 
-fn matmul_generic_rows(
+fn matmul_quant_q8_act(
     data: &[u8],
     x: &[f32],
     out: &mut [f32],
     row_bytes: usize,
     n_threads: usize,
-    dot_row: fn(&[u8], &[f32]) -> f32,
+    dot_row: fn(&[u8], &[Q8ActBlock], &[f32]) -> f32,
 ) {
+    let mut y = Vec::new();
+    quantize_activations(x, &mut y);
     let rows = out.len();
-    if rows < 128 || n_threads <= 1 {
+    if rows < 256 || n_threads <= 1 {
         for (i, dst) in out.iter_mut().enumerate() {
             let row = &data[i * row_bytes..(i + 1) * row_bytes];
-            *dst = dot_row(row, x);
+            *dst = dot_row(row, &y, x);
         }
         return;
     }
 
+    let y_ref = &y;
     let workers = n_threads.min(rows);
     let chunk = rows.div_ceil(workers);
     std::thread::scope(|s| {
@@ -249,7 +249,7 @@ fn matmul_generic_rows(
                 for (local, dst) in out_slice.iter_mut().enumerate() {
                     let r = start_row + local;
                     let row = &data[r * row_bytes..(r + 1) * row_bytes];
-                    *dst = dot_row(row, x);
+                    *dst = dot_row(row, y_ref, x);
                 }
             });
         }
@@ -518,12 +518,12 @@ impl LlamaModel {
             GgmlType::Q4K => {
                 let row_bytes = (x.len() / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
-                matmul_generic_rows(data, x, out, row_bytes, self.n_threads, dot_q4_k_row);
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, dot_q4_k_q8_row);
             }
             GgmlType::Q6K => {
                 let row_bytes = (x.len() / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
-                matmul_generic_rows(data, x, out, row_bytes, self.n_threads, dot_q6_k_row);
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, dot_q6_k_q8_row);
             }
             _ => out.fill(0.0),
         }

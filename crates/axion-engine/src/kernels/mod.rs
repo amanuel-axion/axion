@@ -1,6 +1,7 @@
 pub mod q4_k;
 pub mod q6_k;
 pub mod q8_0;
+pub mod q8_act;
 
 /// Converts an IEEE-754 binary16 (`f16`) bit pattern into `f32`.
 #[must_use]
