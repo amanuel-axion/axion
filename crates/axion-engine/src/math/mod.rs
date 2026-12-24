@@ -48,7 +48,7 @@ pub fn apply_rope_with_freqs(head: &mut [f32], pos: usize, freq_base: f32, freqs
     }
 }
 
-/// Applies NeoX half-split RoPE (`(i, i + head_dim/2)`), used by `Qwen2` / `Qwen2.5`.
+/// Applies `NeoX` half-split `RoPE` (`(i, i + head_dim/2)`), used by `Qwen2` / `Qwen2.5`.
 pub fn apply_rope_neox(head: &mut [f32], pos: usize, freq_base: f32, freqs: Option<&[f32]>) {
     let hd = head.len();
     let half = hd / 2;
