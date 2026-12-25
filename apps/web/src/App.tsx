@@ -60,6 +60,10 @@ export function App() {
   const [input, setInput] = useState("");
   const [generating, setGenerating] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(loadTheme);
+  const [temperature, setTemperature] = useState(0.0);
+  const [topP, setTopP] = useState(0.9);
+  const [maxTokens, setMaxTokens] = useState(4096);
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -308,15 +312,6 @@ export function App() {
         onTogglePin={handleTogglePin}
         onRenameSession={handleRenameSession}
         onSwitchModel={handleSwitchModel}
-              temperature={temperature}
-              topP={topP}
-              maxTokens={maxTokens}
-              onTemperatureChange={setTemperature}
-              onTopPChange={setTopP}
-              onMaxTokensChange={setMaxTokens}
-              attachments={attachments}
-              onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
-              onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((f) => f.id !== id))}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -353,7 +348,7 @@ export function App() {
                   disabled={generating}
                   onEdit={handleEditMessage}
                   onSwitchVersion={handleSwitchVersion}
-                      onRegenerate={m.role === 'assistant' && m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? () => { const prevUser = [...activeSession.messages].reverse().find((x) => x.role === 'user'); if (prevUser) handleEdit(prevUser.id, prevUser.content); } : undefined}
+                      onRegenerate={m.role === 'assistant' && m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? () => { const prevUser = [...activeSession.messages].reverse().find((x) => x.role === 'user'); if (prevUser) handleEditMessage(prevUser.id, prevUser.content); } : undefined}
                 />
               ))
             )}
@@ -370,6 +365,15 @@ export function App() {
           activeAlias={status?.active_alias ?? ""}
           models={models}
           onSwitchModel={handleSwitchModel}
+          temperature={temperature}
+          topP={topP}
+          maxTokens={maxTokens}
+          onTemperatureChange={setTemperature}
+          onTopPChange={setTopP}
+          onMaxTokensChange={setMaxTokens}
+          attachments={attachments}
+          onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
+          onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((f) => f.id !== id))}
         />
       </main>
     </div>
