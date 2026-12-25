@@ -12,9 +12,12 @@ use memmap2::Mmap;
 use crate::error::{EngineError, EngineResult};
 use crate::gguf::types::GgmlType;
 use crate::gguf::{parse_gguf_with_vocab, GgufSummary, TensorInfo};
+use crate::kernels::bitnet::{
+    dequantize_tq2_0_block, dot_tq2_0_row, TQ2_0_BLOCK_BYTES, TQ2_0_BLOCK_ELEMS,
+};
 use crate::kernels::q4_k::{dequantize_q4_k_block, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
 use crate::kernels::q6_k::{dequantize_q6_k_block, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
-use crate::kernels::q8_0::{dequantize_q8_0_block, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
+use crate::kernels::q8_0::{dequantize_q8_0_block, f16_to_f32, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
 use crate::kernels::q8_act::{dot_q4_k_q8_row, dot_q6_k_q8_row, quantize_activations, Q8ActBlock};
 use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::runtime::pool::ThreadPool;
@@ -41,6 +44,8 @@ struct LayerWeights {
     ffn_gate: TensorView,
     ffn_up: TensorView,
     ffn_down: TensorView,
+    attn_sub_norm: Option<Vec<f32>>,
+    ffn_sub_norm: Option<Vec<f32>>,
 }
 
 pub struct LlamaModel {
@@ -65,6 +70,7 @@ pub struct LlamaModel {
     pub rope_freq_base: f32,
     pub max_seq_len: usize,
     use_neox_rope: bool,
+    is_bitnet: bool,
 }
 
 fn tensor_byte_size(name: &str, kind: GgmlType, elems: usize) -> EngineResult<usize> {
@@ -105,6 +111,20 @@ fn tensor_byte_size(name: &str, kind: GgmlType, elems: usize) -> EngineResult<us
                 .checked_mul(Q6_K_BLOCK_BYTES)
                 .ok_or(EngineError::Overflow("Q6_K byte size"))
         }
+        GgmlType::Tq2_0 => {
+            if !elems.is_multiple_of(TQ2_0_BLOCK_ELEMS) {
+                return Err(EngineError::ShapeMismatch {
+                    name: name.to_string(),
+                    detail: format!("element count {elems} not divisible by {TQ2_0_BLOCK_ELEMS}"),
+                });
+            }
+            (elems / TQ2_0_BLOCK_ELEMS)
+                .checked_mul(TQ2_0_BLOCK_BYTES)
+                .ok_or(EngineError::Overflow("TQ2_0 byte size"))
+        }
+        GgmlType::F16 => elems
+            .checked_mul(2)
+            .ok_or(EngineError::Overflow("F16 byte size")),
         other => Err(EngineError::UnsupportedTensorType {
             name: name.to_string(),
             found: other.as_u32(),
@@ -124,7 +144,7 @@ fn resolve_quant_tensor(
         .ok_or_else(|| EngineError::TensorNotFound(name.to_string()))?;
     if !matches!(
         info.ggml_type,
-        GgmlType::Q8_0 | GgmlType::Q4K | GgmlType::Q6K
+        GgmlType::Q8_0 | GgmlType::Q4K | GgmlType::Q6K | GgmlType::Tq2_0 | GgmlType::F16
     ) {
         return Err(EngineError::UnsupportedTensorType {
             name: name.to_string(),
@@ -408,6 +428,32 @@ impl LlamaModel {
                     f_len,
                     &format!("blk.{l}.ffn_down.weight"),
                 )?,
+                attn_sub_norm: tensor_map
+                    .contains_key(&format!("blk.{l}.attn_sub_norm.weight"))
+                    .then(|| {
+                        resolve_f32_range(
+                            &tensor_map,
+                            d_off,
+                            f_len,
+                            &format!("blk.{l}.attn_sub_norm.weight"),
+                        )
+                        .ok()
+                        .map(|r| read_f32_range(&mmap, r))
+                    })
+                    .flatten(),
+                ffn_sub_norm: tensor_map
+                    .contains_key(&format!("blk.{l}.ffn_sub_norm.weight"))
+                    .then(|| {
+                        resolve_f32_range(
+                            &tensor_map,
+                            d_off,
+                            f_len,
+                            &format!("blk.{l}.ffn_sub_norm.weight"),
+                        )
+                        .ok()
+                        .map(|r| read_f32_range(&mmap, r))
+                    })
+                    .flatten(),
             });
         }
 
@@ -420,7 +466,9 @@ impl LlamaModel {
             summary.eos_token_id,
         );
 
-        let use_neox_rope = summary.architecture.to_ascii_lowercase().contains("qwen2");
+        let is_bitnet = summary.architecture.to_ascii_lowercase().contains("bitnet");
+        let use_neox_rope =
+            summary.architecture.to_ascii_lowercase().contains("qwen2") || is_bitnet;
         Ok(Self {
             mmap,
             pool,
@@ -443,6 +491,7 @@ impl LlamaModel {
             rope_freq_base,
             max_seq_len,
             use_neox_rope,
+            is_bitnet,
         })
     }
 
@@ -504,6 +553,23 @@ impl LlamaModel {
                     );
                 }
             }
+            GgmlType::Tq2_0 => {
+                let row_bytes = (self.dim / TQ2_0_BLOCK_ELEMS) * TQ2_0_BLOCK_BYTES;
+                let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
+                for b in 0..(self.dim / TQ2_0_BLOCK_ELEMS) {
+                    let block = &row[b * TQ2_0_BLOCK_BYTES..(b + 1) * TQ2_0_BLOCK_BYTES];
+                    let mut tmp = [0.0f32; TQ2_0_BLOCK_ELEMS];
+                    dequantize_tq2_0_block(block, &mut tmp);
+                    out[b * TQ2_0_BLOCK_ELEMS..(b + 1) * TQ2_0_BLOCK_ELEMS].copy_from_slice(&tmp);
+                }
+            }
+            GgmlType::F16 => {
+                let row_bytes = self.dim * 2;
+                let row = &bytes[token_id * row_bytes..(token_id + 1) * row_bytes];
+                for (dst, pair) in out.iter_mut().zip(row.as_chunks::<2>().0.iter()) {
+                    *dst = f16_to_f32(u16::from_le_bytes([pair[0], pair[1]]));
+                }
+            }
             _ => out.fill(0.0),
         }
     }
@@ -524,6 +590,16 @@ impl LlamaModel {
                 let row_bytes = (x.len() / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
                 matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, dot_q6_k_q8_row);
+            }
+            GgmlType::Tq2_0 => {
+                let row_bytes = (x.len() / TQ2_0_BLOCK_ELEMS) * TQ2_0_BLOCK_BYTES;
+                let data = &self.mmap[view.range.clone()];
+                matmul_parallel_rows(data, x, out, row_bytes, self.n_threads, dot_tq2_0_row);
+            }
+            GgmlType::F16 => {
+                let row_bytes = x.len() * 2;
+                let data = &self.mmap[view.range.clone()];
+                matmul_parallel_rows(data, x, out, row_bytes, self.n_threads, dot_f16_row);
             }
             _ => out.fill(0.0),
         }
@@ -660,6 +736,10 @@ impl InferenceSession<'_> {
                 }
             }
 
+            if let Some(ref sub_norm) = lw.attn_sub_norm {
+                rmsnorm(&mut self.xb2, &self.xb, sub_norm, m.rms_eps);
+                self.xb.copy_from_slice(&self.xb2);
+            }
             m.matmul(&lw.attn_output, &self.xb, &mut self.xb2);
             for (dst, &delta) in self.x.iter_mut().zip(self.xb2.iter()) {
                 *dst += delta;
@@ -668,8 +748,19 @@ impl InferenceSession<'_> {
             rmsnorm(&mut self.xb, &self.x, &lw.ffn_norm, m.rms_eps);
             m.matmul(&lw.ffn_gate, &self.xb, &mut self.hb);
             m.matmul(&lw.ffn_up, &self.xb, &mut self.hb2);
-            for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
-                *g = silu(*g) * u;
+            if m.is_bitnet {
+                for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                    let r = g.max(0.0);
+                    *g = (r * r) * u;
+                }
+            } else {
+                for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                    *g = silu(*g) * u;
+                }
+            }
+            if let Some(ref sub_norm) = lw.ffn_sub_norm {
+                let norm_in = self.hb.clone();
+                rmsnorm(&mut self.hb, &norm_in, sub_norm, m.rms_eps);
             }
 
             m.matmul(&lw.ffn_down, &self.hb, &mut self.xb);
@@ -683,4 +774,99 @@ impl InferenceSession<'_> {
         self.pos += 1;
         Ok(&self.logits)
     }
+}
+
+fn dot_f16_row_scalar(row_bytes: &[u8], x: &[f32]) -> f32 {
+    let mut sum = 0.0f32;
+    for (pair, &xv) in row_bytes.as_chunks::<2>().0.iter().zip(x.iter()) {
+        let w = f16_to_f32(u16::from_le_bytes([pair[0], pair[1]]));
+        sum = w.mul_add(xv, sum);
+    }
+    sum
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "f16c", enable = "fma")]
+unsafe fn dot_f16_row_avx2_f16c(row_bytes: &[u8], x: &[f32]) -> f32 {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castps256_ps128, _mm256_cvtph_ps, _mm256_extractf128_ps,
+        _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm_add_ps, _mm_cvtss_f32,
+        _mm_loadu_si128, _mm_movehl_ps, _mm_shuffle_ps,
+    };
+    let n = x.len().min(row_bytes.len() / 2);
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    let x_ptr = x.as_ptr();
+    let w_ptr = row_bytes.as_ptr();
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n <= x.len() and (i + 16) * 2 <= row_bytes.len().
+        let (h0, h1, x0, x1) = unsafe {
+            (
+                _mm_loadu_si128(w_ptr.add(i * 2).cast()),
+                _mm_loadu_si128(w_ptr.add((i + 8) * 2).cast()),
+                _mm256_loadu_ps(x_ptr.add(i)),
+                _mm256_loadu_ps(x_ptr.add(i + 8)),
+            )
+        };
+        acc0 = _mm256_fmadd_ps(_mm256_cvtph_ps(h0), x0, acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_cvtph_ps(h1), x1, acc1);
+        i += 16;
+    }
+    let acc = _mm256_add_ps(acc0, acc1);
+    let hi = _mm256_extractf128_ps::<1>(acc);
+    let lo = _mm256_castps256_ps128(acc);
+    let s4 = _mm_add_ps(lo, hi);
+    let s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    let s1 = _mm_add_ps(s2, _mm_shuffle_ps::<0x55>(s2, s2));
+    let mut sum = _mm_cvtss_f32(s1);
+    while i < n {
+        let bits = u16::from_le_bytes([row_bytes[i * 2], row_bytes[i * 2 + 1]]);
+        sum = f16_to_f32(bits).mul_add(x[i], sum);
+        i += 1;
+    }
+    sum
+}
+
+fn dot_f16_row(row_bytes: &[u8], x: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("f16c")
+        && std::arch::is_x86_feature_detected!("fma")
+    {
+        // SAFETY: runtime feature check verified AVX2, F16C, and FMA support.
+        return unsafe { dot_f16_row_avx2_f16c(row_bytes, x) };
+    }
+    dot_f16_row_scalar(row_bytes, x)
+}
+
+fn matmul_parallel_rows(
+    data: &[u8],
+    x: &[f32],
+    out: &mut [f32],
+    row_bytes: usize,
+    n_threads: usize,
+    dot_fn: fn(&[u8], &[f32]) -> f32,
+) {
+    let rows = out.len();
+    if n_threads <= 1 || rows < 64 {
+        for (r, dst) in out.iter_mut().enumerate() {
+            let row = &data[r * row_bytes..(r + 1) * row_bytes];
+            *dst = dot_fn(row, x);
+        }
+        return;
+    }
+    let chunk = rows.div_ceil(n_threads);
+    std::thread::scope(|s| {
+        for (tid, out_chunk) in out.chunks_mut(chunk).enumerate() {
+            let r_start = tid * chunk;
+            s.spawn(move || {
+                for (offset, dst) in out_chunk.iter_mut().enumerate() {
+                    let r = r_start + offset;
+                    let row = &data[r * row_bytes..(r + 1) * row_bytes];
+                    *dst = dot_fn(row, x);
+                }
+            });
+        }
+    });
 }

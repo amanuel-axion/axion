@@ -19,6 +19,8 @@ pub enum GgmlType {
     Q6K,
     Q8K,
     Bf16,
+    Tq1_0,
+    Tq2_0,
     Unknown(u32),
 }
 
@@ -40,6 +42,8 @@ impl GgmlType {
             14 => Self::Q6K,
             15 => Self::Q8K,
             30 => Self::Bf16,
+            34 => Self::Tq1_0,
+            35 => Self::Tq2_0,
             other => Self::Unknown(other),
         }
     }
@@ -61,6 +65,8 @@ impl GgmlType {
             Self::Q6K => 14,
             Self::Q8K => 15,
             Self::Bf16 => 30,
+            Self::Tq1_0 => 34,
+            Self::Tq2_0 => 35,
             Self::Unknown(v) => v,
         }
     }
@@ -82,6 +88,8 @@ impl GgmlType {
             Self::Q6K => "Q6_K",
             Self::Q8K => "Q8_K",
             Self::Bf16 => "BF16",
+            Self::Tq1_0 => "TQ1_0",
+            Self::Tq2_0 => "TQ2_0",
             Self::Unknown(_) => "OTHER",
         }
     }

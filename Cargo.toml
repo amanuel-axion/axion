@@ -4,6 +4,7 @@ members = [
     "crates/axion-core",
     "crates/axion-engine",
     "crates/axion-cli",
+    "crates/axion-server",
 ]
 
 [workspace.package]

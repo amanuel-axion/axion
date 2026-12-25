@@ -1,3 +1,4 @@
+pub mod bitnet;
 pub mod q4_k;
 pub mod q6_k;
 pub mod q8_0;

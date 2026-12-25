@@ -92,6 +92,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "axion-server"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "axion-core",
+ "axion-engine",
+]
+
+[[package]]
 name = "blake3"
 version = "1.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

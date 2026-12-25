@@ -1,0 +1,106 @@
+import type { LocalModel, ServerStatus } from "./types";
+
+const BASE = "";
+
+export async function fetchStatus(): Promise<ServerStatus> {
+  const res = await fetch(`${BASE}/api/status`);
+  if (!res.ok) throw new Error("Failed to fetch status");
+  return res.json();
+}
+
+export async function fetchModels(): Promise<{ active_alias: string; models: LocalModel[] }> {
+  const res = await fetch(`${BASE}/api/models`);
+  if (!res.ok) throw new Error("Failed to fetch models");
+  return res.json();
+}
+
+export async function switchModel(alias: string): Promise<ServerStatus> {
+  const res = await fetch(`${BASE}/api/switch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ alias }),
+  });
+  if (!res.ok) throw new Error(`Failed to switch to ${alias}`);
+  return res.json();
+}
+
+export interface ApiMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface StreamCallbacks {
+  onStatus?: (text: string) => void;
+  onToken: (text: string) => void;
+  onStats?: (stats: { tokens: number; tok_per_sec: number }) => void;
+  onDone: (stats: { tokens: number; tok_per_sec: number }) => void;
+  onError: (msg: string) => void;
+}
+
+export async function streamChat(
+  messages: ApiMessage[],
+  options: { maxTokens?: number; temperature?: number; topP?: number; signal?: AbortSignal },
+  cb: StreamCallbacks,
+): Promise<void> {
+  const res = await fetch(`${BASE}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages,
+      max_tokens: options.maxTokens ?? 1024,
+      temperature: options.temperature ?? 0.0,
+      top_p: options.topP ?? 0.9,
+    }),
+    signal: options.signal,
+  });
+
+  if (!res.ok || !res.body) {
+    cb.onError(`Server error (${res.status})`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      let event = "message";
+      let data = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      try {
+        const parsed = JSON.parse(data);
+        if (event === "status" && parsed.state === "reading") {
+          cb.onStatus?.(`Reading ${parsed.tokens} tokens...`);
+        } else if (event === "token" && typeof parsed.text === "string") {
+          cb.onToken(parsed.text);
+        } else if (event === "stats") {
+          cb.onStats?.({
+            tokens: Number(parsed.tokens ?? 0),
+            tok_per_sec: Number(parsed.tok_per_sec ?? 0),
+          });
+        } else if (event === "done") {
+          cb.onDone({
+            tokens: Number(parsed.tokens ?? 0),
+            tok_per_sec: Number(parsed.tok_per_sec ?? 0),
+          });
+        } else if (event === "error") {
+          cb.onError(parsed.error ?? "Generation error");
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    }
+  }
+}

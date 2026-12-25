@@ -1,0 +1,13 @@
+[package]
+name = "axion-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0"
+axion-core = { path = "../axion-core" }
+axion-engine = { path = "../axion-engine" }
