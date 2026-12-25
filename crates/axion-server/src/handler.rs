@@ -57,6 +57,7 @@ pub fn handle_request(
         ("GET", "/api/status") => handle_status(state, stream),
         ("GET", "/api/models") => handle_models(state, stream),
         ("POST", "/api/switch") => handle_switch(state, stream, &req.body),
+        ("POST", "/api/models/download") => handle_model_download(stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
             if !serve_static_file(stream, dist_dir, p) {
@@ -391,5 +392,149 @@ fn detect_quant_label(tensors: &[axion_engine::gguf::TensorInfo]) -> &'static st
         "F16"
     } else {
         "F32"
+    }
+}
+
+fn is_safe_filename(name: &str) -> bool {
+    !name.is_empty()
+        && std::path::Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn is_safe_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 48
+        && alias
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+fn parse_curl_pct(chunk: &str) -> Option<u32> {
+    let idx = chunk.rfind('%')?;
+    let prefix = &chunk[..idx];
+    let num_str: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let val: f32 = num_str.parse().ok()?;
+    let clamped = val.clamp(0.0, 100.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(clamped as u32)
+}
+
+fn handle_model_download(stream: &mut TcpStream, body: &str) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    let url = extract_json_string(body, "url").unwrap_or_default();
+    let alias = extract_json_string(body, "alias")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let filename = extract_json_string(body, "filename").unwrap_or_default();
+
+    if !url.starts_with("https://huggingface.co/")
+        || !std::path::Path::new(&url).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+        || url.chars().any(char::is_whitespace)
+    {
+        write_json(
+            stream,
+            "400 Bad Request",
+            r#"{"error":"URL must be a direct https://huggingface.co/*.gguf link"}"#,
+        );
+        return;
+    }
+    if !is_safe_filename(&filename) || !is_safe_alias(&alias) {
+        write_json(
+            stream,
+            "400 Bad Request",
+            r#"{"error":"invalid alias or .gguf filename"}"#,
+        );
+        return;
+    }
+
+    let cfg = ModelConfig::load();
+    let dest_dir = cfg
+        .default_model
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf);
+    let _ = std::fs::create_dir_all(&dest_dir);
+    let dest_path = dest_dir.join(&filename);
+    let dest_str = dest_path.to_string_lossy().into_owned();
+
+    if write_sse_headers(stream).is_err() {
+        return;
+    }
+    let _ = send_sse_event(stream, "progress", r#"{"state":"starting","pct":0}"#);
+
+    let mut child = match Command::new("curl")
+        .args(["-fL", "--progress-bar", "-o"])
+        .arg(&dest_path)
+        .arg(&url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!(r#"{{"state":"error","error":"{}"}}"#, json_escape(&err.to_string()));
+            let _ = send_sse_event(stream, "progress", &msg);
+            return;
+        }
+    };
+
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = [0u8; 512];
+        let mut last_pct: u32 = 0;
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let s = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(pct) = parse_curl_pct(&s) {
+                        if pct != last_pct {
+                            last_pct = pct;
+                            let payload = format!(r#"{{"state":"downloading","pct":{pct}}}"#);
+                            if send_sse_event(stream, "progress", &payload).is_err() {
+                                let _ = child.kill();
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    match child.wait() {
+        Ok(status) if status.success() => {
+            let conf = crate::config::config_path();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&conf) {
+                let _ = writeln!(f, "{alias}={dest_str}");
+            }
+            let payload = format!(
+                r#"{{"state":"done","alias":"{}","filename":"{}"}}"#,
+                json_escape(&alias),
+                json_escape(&filename),
+            );
+            let _ = send_sse_event(stream, "progress", &payload);
+        }
+        Ok(status) => {
+            let _ = std::fs::remove_file(&dest_path);
+            let payload = format!(r#"{{"state":"error","error":"curl exited with {status}"}}"#);
+            let _ = send_sse_event(stream, "progress", &payload);
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&dest_path);
+            let payload = format!(r#"{{"state":"error","error":"{}"}}"#, json_escape(&err.to_string()));
+            let _ = send_sse_event(stream, "progress", &payload);
+        }
     }
 }

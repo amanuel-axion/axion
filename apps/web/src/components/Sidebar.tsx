@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Check, MessageSquare, Moon, Pencil, Pin, SquarePen, Sun, Trash2 } from "lucide-react";
 import type { ChatSession, LocalModel, ServerStatus } from "../types";
+import { Plus } from "lucide-react";
 import { ModelAvatar } from "./ModelAvatar";
+import { ModelManagerModal } from "./ModelManagerModal";
 
 interface SidebarProps {
   status: ServerStatus | null;
@@ -39,6 +41,7 @@ export function Sidebar({
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<ChatSession | null>(null);
 
+  const [dlOpen, setDlOpen] = useState(false);
   useEffect(() => {
     if (status) setLiveStatus(status);
   }, [status]);
@@ -287,7 +290,13 @@ export function Sidebar({
             </div>
           </div>
         )}
-      </aside>
+        <ModelManagerModal
+        open={dlOpen}
+        onClose={() => setDlOpen(false)}
+        existingAliases={models.map((m) => m.alias)}
+        onDownloaded={() => window.location.reload()}
+      />
+    </aside>
 
       {confirmDelete && (
         <div
