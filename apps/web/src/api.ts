@@ -47,7 +47,7 @@ export async function streamChat(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       messages,
-      max_tokens: options.maxTokens ?? 1024,
+      max_tokens: options.maxTokens ?? 4096,
       temperature: options.temperature ?? 0.0,
       top_p: options.topP ?? 0.9,
     }),

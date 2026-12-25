@@ -177,7 +177,7 @@ fn handle_chat(state: &ServerState, stream: &mut TcpStream, body: &str) {
         .unwrap_or_else(|| "You are a helpful, concise assistant.".to_string());
     let max_tokens = extract_json_u64(body, "max_tokens")
         .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(512)
+        .unwrap_or(4096)
         .clamp(1, 2048);
     let temperature = extract_json_f32(body, "temperature").unwrap_or(0.0);
     let top_p = extract_json_f32(body, "top_p").unwrap_or(0.9);

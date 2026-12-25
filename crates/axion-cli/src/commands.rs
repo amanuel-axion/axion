@@ -264,6 +264,53 @@ pub fn cmd_run(
     let path = cfg
         .resolve(Some(target))
         .ok_or_else(|| anyhow::anyhow!("no model found for '{target}'"))?;
+    if axion_engine::gguf::inspect_gguf_file(&path)
+        .is_ok_and(|info| info.architecture.eq_ignore_ascii_case("mamba2"))
+    {
+        let model = axion_engine::ssm::Mamba2Model::load(&path)?;
+        let mut rng_state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut session = model.new_session();
+        let prompt_ids = model.tokenizer.encode(prompt);
+        let mut out = io::stdout().lock();
+        writeln!(
+            out,
+            "Loaded {} (Mamba-2, {}L, {}d, {}h, d_state={}, O(1) state={:.2} MB)",
+            model.summary.name.as_deref().unwrap_or("unknown"),
+            model.n_layers,
+            model.d_model,
+            model.n_heads,
+            model.state_size,
+            session.state_bytes() as f64 / (1024.0 * 1024.0),
+        )?;
+        let t0 = std::time::Instant::now();
+        let mut last_tok = 0usize;
+        for &tid in &prompt_ids {
+            let logits = model.forward_token(tid, &mut session);
+            last_tok = axion_engine::runtime::sampling::sample_token(logits, sampler, &mut rng_state);
+        }
+        let t_gen = std::time::Instant::now();
+        let mut generated = 0usize;
+        let mut pending = Vec::<u8>::new();
+        for _ in 0..max_tokens {
+            if model.tokenizer.is_stop_token(last_tok) {
+                break;
+            }
+            pending.extend_from_slice(&model.tokenizer.decode_token_bytes(last_tok));
+            if let Ok(s) = std::str::from_utf8(&pending) {
+                write!(out, "{s}")?;
+                out.flush()?;
+                pending.clear();
+            }
+            generated += 1;
+            let logits = model.forward_token(last_tok, &mut session);
+            last_tok = axion_engine::runtime::sampling::sample_token(logits, sampler, &mut rng_state);
+        }
+        let gen_s = t_gen.elapsed().as_secs_f64();
+        let tot_s = t0.elapsed().as_secs_f64();
+        let tps = if gen_s > 0.0 { generated as f64 / gen_s } else { 0.0 };
+        writeln!(out, "\n\n[generated {generated} tokens in {gen_s:.2}s ({tps:.2} tok/s) | total {tot_s:.2}s | O(1) state]")?;
+        return Ok(());
+    }
     let model = LlamaModel::load(&path, max_seq)?;
     let mut session = model.new_session();
     let tpl = ChatTemplate::detect(

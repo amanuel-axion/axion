@@ -191,7 +191,7 @@ export function App() {
     try {
       await streamChat(
         apiMessages,
-        { signal: controller.signal, maxTokens: 1024, temperature: 0.0, topP: 0.9 },
+        { signal: controller.signal, maxTokens: 4096, temperature: 0.0, topP: 0.9 },
         {
           onStatus: (note) => updateAssistant(sessionId, assistantId, { statusNote: note }),
           onToken: (tok) => {
