@@ -5,23 +5,100 @@ use std::thread;
 use std::time::Instant;
 
 use axion_core::{ChatMessage, ChatTemplate, HardwareProfile};
+use axion_engine::error::EngineResult;
+use axion_engine::gguf::{inspect_gguf_file, GgufSummary};
 use axion_engine::runtime::{sample_token, InferenceSession, LlamaModel, SamplerConfig};
+use axion_engine::ssm::{Mamba2Model, Mamba2Session};
+use axion_engine::tokenizer::Tokenizer;
 
 use crate::http::{json_escape, send_sse_event};
 
+pub enum LoadedModel {
+    Transformer(LlamaModel),
+    Mamba2(Mamba2Model),
+}
+
+impl LoadedModel {
+    pub fn load(path: &std::path::Path, max_seq: usize) -> EngineResult<Self> {
+        if inspect_gguf_file(path)
+            .is_ok_and(|info| info.architecture.eq_ignore_ascii_case("mamba2"))
+        {
+            Ok(Self::Mamba2(Mamba2Model::load(path)?))
+        } else {
+            Ok(Self::Transformer(LlamaModel::load(path, max_seq)?))
+        }
+    }
+
+    pub const fn summary(&self) -> &GgufSummary {
+        match self {
+            Self::Transformer(m) => &m.summary,
+            Self::Mamba2(m) => &m.summary,
+        }
+    }
+
+    pub const fn tokenizer(&self) -> &Tokenizer {
+        match self {
+            Self::Transformer(m) => &m.tokenizer,
+            Self::Mamba2(m) => &m.tokenizer,
+        }
+    }
+
+    pub const fn n_layers(&self) -> usize {
+        match self {
+            Self::Transformer(m) => m.n_layers,
+            Self::Mamba2(m) => m.n_layers,
+        }
+    }
+
+    pub const fn max_seq_len(&self) -> usize {
+        match self {
+            Self::Transformer(m) => m.max_seq_len,
+            Self::Mamba2(_) => 1_048_576,
+        }
+    }
+}
+
+enum ActiveSession<'a> {
+    Transformer(InferenceSession<'a>),
+    Mamba2 { session: Mamba2Session, pos: usize },
+}
+
+impl ActiveSession<'_> {
+    const fn position(&self) -> usize {
+        match self {
+            Self::Transformer(s) => s.position(),
+            Self::Mamba2 { pos, .. } => *pos,
+        }
+    }
+
+    fn forward(&mut self, token_id: usize, model: &LoadedModel) -> Result<&[f32], ()>
+    {
+        match (self, model) {
+            (Self::Transformer(s), LoadedModel::Transformer(_)) => {
+                s.forward(token_id).map_err(|_| ())
+            }
+            (Self::Mamba2 { session, pos }, LoadedModel::Mamba2(m)) => {
+                *pos += 1;
+                Ok(m.forward_token(token_id, session))
+            }
+            _ => Err(()),
+        }
+    }
+}
+
 pub struct ModelHandle {
-    pub model: LlamaModel,
+    pub model: LoadedModel,
     pub active_alias: String,
     pub tpl: ChatTemplate,
     pub gen: u64,
 }
 
 impl ModelHandle {
-    pub fn new(model: LlamaModel, active_alias: String, gen: u64) -> Self {
+    pub fn new(model: LoadedModel, active_alias: String, gen: u64) -> Self {
         let tpl = ChatTemplate::detect(
-            &model.summary.architecture,
-            model.summary.name.as_deref(),
-            model.summary.chat_template.as_deref(),
+            &model.summary().architecture,
+            model.summary().name.as_deref(),
+            model.summary().chat_template.as_deref(),
         );
         Self {
             model,
@@ -126,7 +203,7 @@ fn longest_common_prefix(a: &[usize], b: &[usize]) -> usize {
 
 fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<usize>) {
     let formatted = handle.tpl.format_multi_turn(&job.messages);
-    let prompt_ids = handle.model.tokenizer.encode(&formatted);
+    let prompt_ids = handle.model.tokenizer().encode(&formatted);
     if prompt_ids.is_empty() {
         let _ = send_sse_event(
             &mut job.stream,
@@ -152,15 +229,18 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
 
     // Run session inside a scoped block so KV-cache reuse stays safe with zero `unsafe`.
     // Note: `cached_tokens` tracks full prompt prefix for accurate prefill reporting.
-    let mut session: InferenceSession<'_> = handle.model.new_session();
+    let mut session = match &handle.model {
+        LoadedModel::Transformer(m) => ActiveSession::Transformer(m.new_session()),
+        LoadedModel::Mamba2(m) => ActiveSession::Mamba2 { session: m.new_session(), pos: 0 },
+    };
     let _ = lcp;
 
     let mut last_next = 0usize;
     for &id in &prompt_ids {
-        if session.position() >= handle.model.max_seq_len {
+        if session.position() >= handle.model.max_seq_len() {
             break;
         }
-        let Ok(logits) = session.forward(id) else {
+        let Ok(logits) = session.forward(id, &handle.model) else {
             let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
             return;
         };
@@ -174,13 +254,13 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
     let mut utf8_buf = Vec::<u8>::new();
 
     for _ in 0..job.max_tokens {
-        if session.position() >= handle.model.max_seq_len {
+        if session.position() >= handle.model.max_seq_len() {
             break;
         }
-        if handle.model.tokenizer.is_stop_token(last_next) {
+        if handle.model.tokenizer().is_stop_token(last_next) {
             break;
         }
-        let bytes = handle.model.tokenizer.decode_token_bytes(last_next);
+        let bytes = handle.model.tokenizer().decode_token_bytes(last_next);
         utf8_buf.extend_from_slice(&bytes);
 
         let chunk = extract_valid_utf8(&mut utf8_buf);
@@ -204,7 +284,7 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
             }
         }
 
-        let Ok(logits) = session.forward(last_next) else {
+        let Ok(logits) = session.forward(last_next, &handle.model) else {
             let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
             return;
         };

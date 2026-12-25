@@ -5,14 +5,13 @@ use std::sync::{Arc, RwLock};
 
 use axion_core::{ChatMessage, ChatRole, HardwareProfile};
 use axion_engine::gguf::inspect_gguf_file;
-use axion_engine::runtime::LlamaModel;
 
 use crate::config::ModelConfig;
 use crate::http::{
     extract_json_f32, extract_json_string, extract_json_u64, json_escape, send_sse_event,
     serve_static_file, write_json, write_response, write_sse_headers, HttpRequest,
 };
-use crate::worker::{ChatJob, ModelHandle, WorkerPool, NEXT_MODEL_GEN};
+use crate::worker::{ChatJob, LoadedModel, ModelHandle, WorkerPool, NEXT_MODEL_GEN};
 
 pub struct ServerState {
     pub active: Arc<RwLock<Arc<ModelHandle>>>,
@@ -22,7 +21,7 @@ pub struct ServerState {
 
 impl ServerState {
     pub fn new(
-        model: LlamaModel,
+        model: LoadedModel,
         active_alias: String,
         max_seq: usize,
         max_concurrency: usize,
@@ -82,7 +81,7 @@ fn handle_status(state: &ServerState, stream: &mut TcpStream) {
         return;
     };
     let hw = HardwareProfile::detect();
-    let name = active.model.summary.name.as_deref().unwrap_or("unknown");
+    let name = active.model.summary().name.as_deref().unwrap_or("unknown");
     let in_flight = state.pool.active_requests.load(Ordering::Relaxed);
     let json = format!(
         r#"{{"cpu_cores":{},"total_ram_gb":{:.1},"available_ram_gb":{:.1},"recommended_tier":"{}","active_alias":"{}","active_model":"{}","template":"{}","layers":{},"max_seq":{},"max_concurrency":{},"active_requests":{}}}"#,
@@ -93,7 +92,7 @@ fn handle_status(state: &ServerState, stream: &mut TcpStream) {
         json_escape(&active.active_alias),
         json_escape(name),
         active.tpl.name(),
-        active.model.n_layers,
+        active.model.n_layers(),
         state.max_seq,
         state.pool.max_concurrency,
         in_flight,
@@ -156,7 +155,7 @@ fn handle_switch(state: &ServerState, stream: &mut TcpStream, body: &str) {
         );
         return;
     };
-    match LlamaModel::load(&path, state.max_seq) {
+    match LoadedModel::load(&path, state.max_seq) {
         Ok(new_model) => {
             let gen = NEXT_MODEL_GEN.fetch_add(1, Ordering::Relaxed);
             let next = Arc::new(ModelHandle::new(new_model, resolved_alias, gen));

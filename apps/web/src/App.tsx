@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchModels, fetchStatus, streamChat, switchModel } from "./api";
 import type { ApiMessage } from "./api";
-import { Composer } from "./components/Composer";
+import { Composer, type AttachedFile } from "./components/Composer";
 import { MessageItem } from "./components/MessageItem";
 import { ModelAvatar } from "./components/ModelAvatar";
 import { Sidebar } from "./components/Sidebar";
@@ -191,7 +191,7 @@ export function App() {
     try {
       await streamChat(
         apiMessages,
-        { signal: controller.signal, maxTokens: 4096, temperature: 0.0, topP: 0.9 },
+        { signal: controller.signal, maxTokens, temperature, topP },
         {
           onStatus: (note) => updateAssistant(sessionId, assistantId, { statusNote: note }),
           onToken: (tok) => {
@@ -308,6 +308,15 @@ export function App() {
         onTogglePin={handleTogglePin}
         onRenameSession={handleRenameSession}
         onSwitchModel={handleSwitchModel}
+              temperature={temperature}
+              topP={topP}
+              maxTokens={maxTokens}
+              onTemperatureChange={setTemperature}
+              onTopPChange={setTopP}
+              onMaxTokensChange={setMaxTokens}
+              attachments={attachments}
+              onAddAttachments={(files) => setAttachments((prev) => [...prev, ...files])}
+              onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((f) => f.id !== id))}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -344,6 +353,7 @@ export function App() {
                   disabled={generating}
                   onEdit={handleEditMessage}
                   onSwitchVersion={handleSwitchVersion}
+                      onRegenerate={m.role === 'assistant' && m.id === activeSession.messages[activeSession.messages.length - 1]?.id ? () => { const prevUser = [...activeSession.messages].reverse().find((x) => x.role === 'user'); if (prevUser) handleEdit(prevUser.id, prevUser.content); } : undefined}
                 />
               ))
             )}

@@ -10,7 +10,6 @@ use std::thread;
 
 use anyhow::{bail, Result};
 use axion_core::HardwareProfile;
-use axion_engine::runtime::LlamaModel;
 
 use crate::config::ModelConfig;
 use crate::handler::{handle_request, ServerState};
@@ -56,14 +55,14 @@ fn main() -> Result<()> {
     };
 
     println!("Loading {alias} ({}) ...", path.display());
-    let model = LlamaModel::load(&path, max_seq)?;
+    let model = worker::LoadedModel::load(&path, max_seq)?;
     println!(
         "Loaded {} (template={})",
-        model.summary.name.as_deref().unwrap_or("unknown"),
+        model.summary().name.as_deref().unwrap_or("unknown"),
         axion_core::ChatTemplate::detect(
-            &model.summary.architecture,
-            model.summary.name.as_deref(),
-            model.summary.chat_template.as_deref(),
+            &model.summary().architecture,
+            model.summary().name.as_deref(),
+            model.summary().chat_template.as_deref(),
         )
         .name()
     );

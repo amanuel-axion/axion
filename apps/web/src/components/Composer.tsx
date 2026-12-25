@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronUp, Square } from "lucide-react";
+import { ArrowUp, Check, ChevronUp, FileText, Paperclip, SlidersHorizontal, Square, X } from "lucide-react";
 import type { LocalModel } from "../types";
 import { ModelAvatar } from "./ModelAvatar";
+
+export interface AttachedFile {
+  id: string;
+  name: string;
+  content: string;
+  size: number;
+}
 
 interface ComposerProps {
   value: string;
@@ -12,6 +19,15 @@ interface ComposerProps {
   activeAlias: string;
   models: LocalModel[];
   onSwitchModel: (alias: string) => void;
+  temperature: number;
+  topP: number;
+  maxTokens: number;
+  onTemperatureChange: (v: number) => void;
+  onTopPChange: (v: number) => void;
+  onMaxTokensChange: (v: number) => void;
+  attachments: AttachedFile[];
+  onAddAttachments: (files: AttachedFile[]) => void;
+  onRemoveAttachment: (id: string) => void;
 }
 
 export function Composer({
@@ -23,7 +39,35 @@ export function Composer({
   activeAlias,
   models,
   onSwitchModel,
+  temperature,
+  topP,
+  maxTokens,
+  onTemperatureChange,
+  onTopPChange,
+  onMaxTokensChange,
+  attachments,
+  onAddAttachments,
+  onRemoveAttachment,
 }: ComposerProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const readFiles = async (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const loaded: AttachedFile[] = [];
+    for (const file of Array.from(list)) {
+      const raw = await file.text();
+      const content = raw.length > 12000 ? raw.slice(0, 12000) + "\n...[truncated at 12,000 chars]" : raw;
+      loaded.push({
+        id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        content,
+        size: file.size,
+      });
+    }
+    if (loaded.length > 0) onAddAttachments(loaded);
+  };
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -50,7 +94,42 @@ export function Composer({
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-5 pt-2">
       <div className="prism-border rounded-2xl p-3 transition-shadow">
-        <textarea
+              {attachments.length > 0 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {attachments.map((f) => (
+            <span
+              key={f.id}
+              className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--fg-soft)]"
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="max-w-[160px] truncate">{f.name}</span>
+              <span className="font-mono text-[10px] text-[var(--muted)]">
+                {f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`}
+              </span>
+              <button
+                type="button"
+                onClick={() => onRemoveAttachment(f.id)}
+                title="Remove file"
+                className="rounded p-0.5 text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".txt,.md,.csv,.json,.log,.rs,.py,.js,.ts,.tsx,.jsx,.html,.css,.toml,.yaml,.yml"
+        className="hidden"
+        onChange={(e) => {
+          void readFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+<textarea
           rows={1}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -134,6 +213,76 @@ export function Composer({
             )}
           </div>
 
+                    <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach local text/code file"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--fg-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+          >
+            <Paperclip className="h-3.5 w-3.5" />
+          </button>
+<div ref={settingsRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen((v) => !v);
+                setOpen(false);
+              }}
+              title="Sampling settings"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--fg-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+            {settingsOpen && (
+              <div className="absolute bottom-11 right-0 z-30 w-64 space-y-3 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-3.5 shadow-2xl">
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--fg-soft)]">
+                    <span>Temperature</span>
+                    <span className="font-mono text-[var(--fg)]">{temperature.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.05}
+                    value={temperature}
+                    onChange={(e) => onTemperatureChange(Number(e.target.value))}
+                    className="w-full accent-[#60a5fa]"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--fg-soft)]">
+                    <span>Top-P</span>
+                    <span className="font-mono text-[var(--fg)]">{topP.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={topP}
+                    onChange={(e) => onTopPChange(Number(e.target.value))}
+                    className="w-full accent-[#60a5fa]"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--fg-soft)]">
+                    <span>Max Tokens</span>
+                    <span className="font-mono text-[var(--fg)]">{maxTokens}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={256}
+                    max={8192}
+                    step={256}
+                    value={maxTokens}
+                    onChange={(e) => onMaxTokensChange(Number(e.target.value))}
+                    className="w-full accent-[#60a5fa]"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
           {generating ? (
             <button
               onClick={onStop}
