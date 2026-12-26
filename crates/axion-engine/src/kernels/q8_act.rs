@@ -1,5 +1,3 @@
-#[cfg(target_arch = "x86_64")]
-use crate::kernels::f16_to_f32;
 #[cfg(any(target_arch = "x86_64", test))]
 use crate::kernels::q4_k::{Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
 #[cfg(any(target_arch = "x86_64", test))]
@@ -13,6 +11,8 @@ pub struct Q8ActBlock {
     pub d: f32,
     pub qs: [i8; Q8_ACT_BLOCK],
     pub bsum: i32,
+    pub bsum_lo: i16,
+    pub bsum_hi: i16,
 }
 
 impl Default for Q8ActBlock {
@@ -21,6 +21,8 @@ impl Default for Q8ActBlock {
             d: 0.0,
             qs: [0; Q8_ACT_BLOCK],
             bsum: 0,
+            bsum_lo: 0,
+            bsum_hi: 0,
         }
     }
 }
@@ -41,14 +43,26 @@ pub fn quantize_activations(x: &[f32], out: &mut Vec<Q8ActBlock>) {
         let d = amax / 127.0f32;
         let id = if amax > 0.0 { 127.0f32 / amax } else { 0.0 };
         let mut qs = [0i8; Q8_ACT_BLOCK];
-        let mut bsum = 0i32;
-        for (dst, &v) in qs.iter_mut().zip(chunk.iter()) {
+        let mut bsum_lo = 0i16;
+        let mut bsum_hi = 0i16;
+        for (i, (dst, &v)) in qs.iter_mut().zip(chunk.iter()).enumerate() {
             #[allow(clippy::cast_possible_truncation)]
             let q = (v * id).round().clamp(-127.0, 127.0) as i8;
             *dst = q;
-            bsum += i32::from(q);
+            if i < 16 {
+                bsum_lo += i16::from(q);
+            } else {
+                bsum_hi += i16::from(q);
+            }
         }
-        out.push(Q8ActBlock { d, qs, bsum });
+        let bsum = i32::from(bsum_lo) + i32::from(bsum_hi);
+        out.push(Q8ActBlock {
+            d,
+            qs,
+            bsum,
+            bsum_lo,
+            bsum_hi,
+        });
     }
 }
 
@@ -100,7 +114,15 @@ unsafe fn hsum_m256i_split16_avx2(p32: std::arch::x86_64::__m256i) -> (i32, i32)
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "f16c")]
+#[inline]
+unsafe fn f16_to_f32_f16c(bits: u16) -> f32 {
+    use std::arch::x86_64::{_mm_cvtph_ps, _mm_cvtsi32_si128, _mm_cvtss_f32};
+    _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(i32::from(bits))))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,f16c")]
 #[allow(clippy::cast_ptr_alignment)]
 unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
     use std::arch::x86_64::{
@@ -119,8 +141,10 @@ unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
         .iter()
         .zip(y_blocks.chunks_exact(blocks_per_super))
     {
-        let d_all = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-        let dmin_all = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+        // SAFETY: caller verified F16C.
+        let d_all = unsafe { f16_to_f32_f16c(u16::from_le_bytes([block[0], block[1]])) };
+        // SAFETY: caller verified F16C.
+        let dmin_all = unsafe { f16_to_f32_f16c(u16::from_le_bytes([block[2], block[3]])) };
         let scales = &block[4..16];
         let qs = &block[16..144];
 
@@ -161,7 +185,7 @@ unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 #[allow(clippy::cast_ptr_alignment)]
 unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
     use std::arch::x86_64::{
@@ -174,7 +198,6 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
     let mask_03 = _mm256_set1_epi8(0x03);
     let mask_0c = _mm256_set1_epi8(0x0c);
     let mask_30 = _mm256_set1_epi8(0x30);
-    let ones_u8 = _mm256_set1_epi8(1);
     let ones_i16 = _mm256_set1_epi16(1);
     let mut total = 0.0f32;
     let blocks_per_super = Q6_K_BLOCK_ELEMS / Q8_ACT_BLOCK;
@@ -188,7 +211,8 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
         let ql = &block[0..128];
         let qh = &block[128..192];
         let scales = &block[192..208];
-        let d = f16_to_f32(u16::from_le_bytes([block[208], block[209]]));
+        // SAFETY: caller verified F16C.
+        let d = unsafe { f16_to_f32_f16c(u16::from_le_bytes([block[208], block[209]])) };
 
         for half in 0..2 {
             let ql_b = half * 64;
@@ -224,12 +248,13 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
             for (q_idx, vu) in u_vecs.into_iter().enumerate() {
                 let y = &y_sup[yb + q_idx];
                 // SAFETY: `y.qs` is a 32-byte array; AVX2 verified by caller.
-                let ((d_lo, d_hi), (b_lo, b_hi)) = unsafe {
+                let (d_lo, d_hi) = unsafe {
                     let vy = _mm256_loadu_si256(y.qs.as_ptr().cast());
                     let pd = _mm256_madd_epi16(_mm256_maddubs_epi16(vu, vy), ones_i16);
-                    let pb = _mm256_madd_epi16(_mm256_maddubs_epi16(ones_u8, vy), ones_i16);
-                    (hsum_m256i_split16_avx2(pd), hsum_m256i_split16_avx2(pb))
+                    hsum_m256i_split16_avx2(pd)
                 };
+                let b_lo = i32::from(y.bsum_lo);
+                let b_hi = i32::from(y.bsum_hi);
                 let s_lo = i32::from(scales[sc_b + q_idx * 2].cast_signed());
                 let s_hi = i32::from(scales[sc_b + q_idx * 2 + 1].cast_signed());
                 let acc_i32 = s_lo * (d_lo - 32 * b_lo) + s_hi * (d_hi - 32 * b_hi);
@@ -253,7 +278,7 @@ pub fn matmul_q4_k_q8_rows(
     row_bytes: usize,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") {
         // SAFETY: Runtime check above confirmed AVX2 and FMA support.
         unsafe {
             matmul_q4_k_q8_rows_avx2(data, y_blocks, out, start_row, row_bytes);
@@ -269,7 +294,7 @@ pub fn matmul_q4_k_q8_rows(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn matmul_q4_k_q8_rows_avx2(
     data: &[u8],
     y_blocks: &[Q8ActBlock],
@@ -295,7 +320,7 @@ pub fn matmul_q6_k_q8_rows(
     row_bytes: usize,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") {
         // SAFETY: Runtime check above confirmed AVX2 and FMA support.
         unsafe {
             matmul_q6_k_q8_rows_avx2(data, y_blocks, out, start_row, row_bytes);
@@ -311,7 +336,7 @@ pub fn matmul_q6_k_q8_rows(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+#[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn matmul_q6_k_q8_rows_avx2(
     data: &[u8],
     y_blocks: &[Q8ActBlock],
@@ -333,7 +358,7 @@ pub fn dot_q4_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) 
     let _ = y_blocks;
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") {
             // SAFETY: Runtime check above confirmed AVX2 and FMA support.
             return unsafe { dot_q4_k_q8_row_avx2(row, y_blocks) };
         }
@@ -347,7 +372,7 @@ pub fn dot_q6_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) 
     let _ = y_blocks;
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") {
             // SAFETY: Runtime check above confirmed AVX2 and FMA support.
             return unsafe { dot_q6_k_q8_row_avx2(row, y_blocks) };
         }
