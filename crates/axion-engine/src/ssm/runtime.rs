@@ -92,6 +92,117 @@ impl Mamba2Session {
         ssm_b + conv_b
     }
 
+
+    /// Save the full `O(1)` recurrent SSM and `Conv1D` state to disk (`AXM2` format).
+    pub fn save_snapshot(&self, path: &Path) -> EngineResult<()> {
+        use std::io::Write;
+        let Some(first) = self.states.first() else {
+            return Err(EngineError::ShapeMismatch {
+                name: "mamba2_snapshot".into(),
+                detail: "no layers in session".into(),
+            });
+        };
+        let n_layers = self.states.len() as u32;
+        let conv_len = self.conv_bufs.first().map_or(0, Vec::len) as u32;
+        let mut out = Vec::with_capacity(self.state_bytes() + 32);
+        out.extend_from_slice(b"AXM2");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&n_layers.to_le_bytes());
+        out.extend_from_slice(&(first.cfg.n_heads as u32).to_le_bytes());
+        out.extend_from_slice(&(first.cfg.head_dim as u32).to_le_bytes());
+        out.extend_from_slice(&(first.cfg.state_size as u32).to_le_bytes());
+        out.extend_from_slice(&(first.cfg.d_conv as u32).to_le_bytes());
+        out.extend_from_slice(&conv_len.to_le_bytes());
+        for st in &self.states {
+            for &v in &st.h {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for cb in &self.conv_bufs {
+            for &v in cb {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut file = File::create(path)?;
+        file.write_all(&out)?;
+        Ok(())
+    }
+
+    /// Restore a previously saved `AXM2` state snapshot into this session.
+    pub fn load_snapshot(&mut self, path: &Path) -> EngineResult<()> {
+        use std::io::Read;
+        let Some(first) = self.states.first() else {
+            return Err(EngineError::ShapeMismatch {
+                name: "mamba2_snapshot".into(),
+                detail: "no layers in session".into(),
+            });
+        };
+        let mut raw = Vec::new();
+        File::open(path)?.read_to_end(&mut raw)?;
+        if raw.len() < 32 || &raw[..4] != b"AXM2" {
+            return Err(EngineError::ShapeMismatch {
+                name: "mamba2_snapshot".into(),
+                detail: "invalid snapshot header".into(),
+            });
+        }
+        let rd = |off: usize| -> u32 {
+            u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]])
+        };
+        let n_layers = self.states.len() as u32;
+        let conv_len = self.conv_bufs.first().map_or(0, Vec::len) as u32;
+        if rd(4) != 1
+            || rd(8) != n_layers
+            || rd(12) != first.cfg.n_heads as u32
+            || rd(16) != first.cfg.head_dim as u32
+            || rd(20) != first.cfg.state_size as u32
+            || rd(24) != first.cfg.d_conv as u32
+            || rd(28) != conv_len
+        {
+            return Err(EngineError::ShapeMismatch {
+                name: "mamba2_snapshot".into(),
+                detail: "snapshot config mismatch".into(),
+            });
+        }
+        let mut cursor = 32usize;
+        for st in &mut self.states {
+            for slot in &mut st.h {
+                let end = cursor.checked_add(4).ok_or(EngineError::Overflow("snapshot"))?;
+                if end > raw.len() {
+                    return Err(EngineError::ShapeMismatch {
+                        name: "mamba2_snapshot".into(),
+                        detail: "truncated SSM state".into(),
+                    });
+                }
+                *slot = f32::from_le_bytes([
+                    raw[cursor],
+                    raw[cursor + 1],
+                    raw[cursor + 2],
+                    raw[cursor + 3],
+                ]);
+                cursor = end;
+            }
+        }
+        for cb in &mut self.conv_bufs {
+            for slot in cb.iter_mut() {
+                let end = cursor.checked_add(4).ok_or(EngineError::Overflow("snapshot"))?;
+                if end > raw.len() {
+                    return Err(EngineError::ShapeMismatch {
+                        name: "mamba2_snapshot".into(),
+                        detail: "truncated conv buffer".into(),
+                    });
+                }
+                *slot = f32::from_le_bytes([
+                    raw[cursor],
+                    raw[cursor + 1],
+                    raw[cursor + 2],
+                    raw[cursor + 3],
+                ]);
+                cursor = end;
+            }
+        }
+        Ok(())
+    }
+
     /// Borrow the latest vocabulary logits slice.
     #[must_use]
     pub fn logits(&self) -> &[f32] {
@@ -535,5 +646,36 @@ impl Mamba2Model {
             self.n_threads,
         );
         &session.logits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_and_stability_over_100k_steps() {
+        let cfg = Mamba2Config {
+            n_heads: 2,
+            head_dim: 4,
+            state_size: 8,
+            d_conv: 4,
+        };
+        let mut st = Mamba2State::new(cfg);
+        let initial_bytes = st.state_bytes();
+        let x_in = [0.25f32; 8];
+        let dt = [0.05f32; 2];
+        let a_log = [-0.5f32; 2];
+        let d_skip = [1.0f32; 2];
+        let b_in = [0.1f32; 16];
+        let c_in = [0.1f32; 16];
+        let mut y_out = [0.0f32; 8];
+
+        for _ in 0..100_000 {
+            st.ssm_step(&x_in, &dt, &a_log, &d_skip, &b_in, &c_in, &mut y_out);
+        }
+        assert_eq!(st.state_bytes(), initial_bytes);
+        assert!(st.h.iter().all(|v| v.is_finite()));
+        assert!(y_out.iter().all(|v| v.is_finite()));
     }
 }
