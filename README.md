@@ -1,10 +1,12 @@
 <p align="center">
-  <img src="assets/axion-logo.svg" alt="axion" width="420" />
+  <img src="assets/logo.jpg" alt="axion logo" width="112" />
 </p>
 
+<h1 align="center">axion</h1>
+
 <p align="center">
-  <strong>Zero C++. Zero CUDA. Zero Python. Zero external ML crates.</strong><br/>
-  Pure-Rust local AI inference across Dense, Sparse MoE, 1.58-bit Ternary, and O(1) State-Space GGUF models.
+  <strong>Local AI shouldn't require a $2,000 GPU or a C++ toolchain.</strong><br/>
+  Pure-Rust CPU inference engine for Dense, Sparse MoE, 1.58-bit Ternary, and O(1) State-Space GGUF models — shipping a streaming CLI, local HTTP/SSE server, and React web UI in one clean workspace.
 </p>
 
 <p align="center">
@@ -14,6 +16,19 @@
   <img src="https://img.shields.io/badge/license-MIT-8b949e?style=flat-square" alt="MIT" />
 </p>
 
+## Why axion
+
+- **True sovereign CPU inference:** Zero C++, zero CUDA, zero Python, zero external ML crates. GGUF parsing, quantized SIMD kernels, BPE tokenization, sampling, KV cache, and Mamba-2 SSM run from scratch in Rust.
+- **O(1) Mamba-2 memory + instant snapshots:** Recurrent Mamba-2 130M runs at a constant **19.08 MB** state (verified across 100K steps) with binary `AXM2` state save/restore.
+- **Modern architectures, day one:** Supports **Dense** (Llama, Qwen 2.5), **Sparse MoE** (OLMoE 64 experts / top-8 active with fused single-dispatch routing), **1.58-bit Ternary** (BitNet b1.58 `TQ2_0`), and **State-Space** (Mamba-2) GGUF models.
+- **Strict Rust safety gates:** Enforced in CI on `ubuntu-latest` (`x86_64`) and `macos-15` (`aarch64`) with `unwrap_used = "deny"`, `expect_used = "deny"`, `unsafe_op_in_unsafe_fn = "deny"`, and `undocumented_unsafe_blocks = "deny"`.
+
+## Architecture
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="axion workspace architecture" width="760" />
+</p>
+
 ## Benchmarks vs llama.cpp
 
 <p align="center">
@@ -21,7 +36,7 @@
 </p>
 
 **Hardware:** `13th Gen Intel(R) Core(TM) i5-1335U` (6 physical cores / 12 threads, `2496 MHz`, `AVX2` + `FMA` + `F16C`), `12 GiB` RAM, WSL2.  
-**Method:** Same GGUF files, `AXION_THREADS=6` (1 warmup + 3 measured runs, greedy `--temperature 0`, 64 tok) vs `llama-bench` (`b12994`, `libggml-cpu-alderlake.so`, `-p 16 -n 64 -r 3 -t 6`).
+**Method:** Same GGUF files, `AXION_THREADS=6` (1 warmup + 3 measured runs, greedy `--temperature 0`, 64 tokens) vs `llama-bench` (`b12994`, `libggml-cpu-alderlake.so`, `-p 16 -n 64 -r 3 -t 6`).
 
 | Model | Arch / Quant | Size | `axion` median (min-max) | `llama.cpp` (`tg64`) | vs `llama.cpp` | Speedup |
 | --- | --- | ---: | --- | --- | ---: | ---: |
@@ -32,13 +47,15 @@
 | **BitNet b1.58 2B4T** | Ternary · `TQ2_0` | `1.11 GiB` | **`9.87 tok/s`** (`9.30-9.89`) | `15.81 ± 0.19 tok/s` | **`62.4%`** | `2.54×` (from `3.88`) |
 
 <details>
-<summary><strong>Output quality check</strong> (prompt: <code>"The capital of France is"</code>)</summary>
+<summary><strong>Numerical &amp; Output Parity Verification</strong></summary>
 
-- **Llama 3.2 1B:** `The capital of France is Paris. The Eiffel Tower is located in Paris. The Louvre Museum is also located in Paris.`
-- **OLMoE-1B-7B:** `The capital of France is Paris. The country is located in Western Europe and is the second-largest country in the European Union.`
-- **Qwen 2.5 3B:** `The capital of France is Paris. The capital of Spain is Madrid. The capital of Italy is Rome. The capital of Germany is Berlin.`
-- **BitNet 2B4T:** `The capital of France is Paris. Paris is a city in the north of France, and it is the most important city in the country.`
-- **Mamba-2 130M:** `a city of the French people, and the capital of the French Republic.` (130M base model)
+Prompt: `"The capital of France is"` (greedy, `--temperature 0`, `--raw`, 64 tokens)
+
+- **Llama 3.2 1B (`Q8_0`):** `The capital of France is Paris. The Eiffel Tower is located in Paris. The Louvre Museum is also located in Paris.`
+- **OLMoE-1B-7B (`Q4_K_M`):** `The capital of France is Paris. The country is located in Western Europe and is the second-largest country in the European Union.`
+- **Qwen 2.5 3B (`Q4_K_M`):** `The capital of France is Paris. The capital of Spain is Madrid. The capital of Italy is Rome. The capital of Germany is Berlin.`
+- **BitNet 2B4T (`TQ2_0`):** `The capital of France is Paris. Paris is a city in the north of France, and it is the most important city in the country.`
+- **Mamba-2 130M (`Q8_0`):** `a city of the French people, and the capital of the French Republic.` (130M base model)
 
 </details>
 
@@ -56,7 +73,7 @@ irm https://raw.githubusercontent.com/amanuel-axion/axion/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/amanuel-axion/axion/main/install.sh | sh
 ```
 
-**From source**
+**Build from source**
 ```bash
 git clone https://github.com/amanuel-axion/axion.git
 cd axion
@@ -67,29 +84,25 @@ cargo build --release
 ## Quick Start
 
 ```bash
+# Register a local GGUF model with a short alias
 axion use ~/models/model.gguf --name 1b
+
+# Interactive multi-turn chat (/models, /switch, /clear, /history)
 axion
+
+# One-shot greedy run
 axion run 1b "The capital of France is" --raw --max-tokens 64 --temperature 0
 ```
 
-## What's Inside
-
-| Layer | Details |
+| Command | Purpose |
 | --- | --- |
-| **Architectures** | Llama, Qwen 2.5, OLMoE (64E top-8 MoE, NeoX RoPE, QK-norm), BitNet b1.58, Mamba-2 (`O(1)` state + `AXM2` snapshots) |
-| **Quantizations** | `Q8_0`, `Q4_K`, `Q6_K`, `TQ2_0`, `F16` (`f16c`), `F32` |
-| **Runtime** | Spin-first atomic worker pool, physical-core default (`AXION_THREADS`), AVX2 + FMA + F16C + ARM NEON |
-| **CI & Safety** | `ubuntu-latest` + `macos-15`, `unwrap_used = "deny"`, `expect_used = "deny"`, `undocumented_unsafe_blocks = "deny"` |
-
-```text
-crates/
-├── axion-core/     # Hardware detection, model catalog, chat templates
-├── axion-engine/   # GGUF v3 parser, SIMD kernels, BPE tokenizer, runtime, Mamba-2 SSM
-├── axion-cli/      # Streaming CLI (chat, run, use, doctor, inspect, tensors)
-└── axion-server/   # Local HTTP/SSE server + model management
-apps/
-└── web/            # React / TypeScript / Vite / Tailwind web UI
-```
+| `axion` | Launch multi-turn chat with your default model |
+| `axion use <file.gguf> --name <alias>` | Save a default model and optional alias |
+| `axion chat [alias\|file.gguf]` | Start chat with a specific model or alias |
+| `axion run <alias\|file.gguf> "prompt"` | Single-prompt generation (`--max-tokens`, `--temperature`, `--top-p`, `--seed`) |
+| `axion doctor` | Show CPU cores, RAM, and recommended model tier |
+| `axion inspect <file.gguf>` | View GGUF metadata and chat template |
+| `axion tensors <file.gguf>` | List tensor shapes and quantization types |
 
 ## License
 
