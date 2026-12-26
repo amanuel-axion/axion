@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use memmap2::Mmap;
 
@@ -14,14 +14,13 @@ use crate::error::{EngineError, EngineResult};
 use crate::gguf::types::GgmlType;
 use crate::gguf::{parse_gguf_with_vocab, GgufSummary, TensorInfo};
 use crate::kernels::bitnet::{
-    dequantize_tq2_0_block, dot_tq2_0_row, TQ2_0_BLOCK_BYTES, TQ2_0_BLOCK_ELEMS,
+    dequantize_tq2_0_block, matmul_tq2_0_q8_rows, TQ2_0_BLOCK_BYTES, TQ2_0_BLOCK_ELEMS,
 };
 use crate::kernels::q4_k::{dequantize_q4_k_block, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
 use crate::kernels::q6_k::{dequantize_q6_k_block, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 use crate::kernels::q8_0::{dequantize_q8_0_block, f16_to_f32, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
 use crate::kernels::q8_act::{matmul_q4_k_q8_rows, matmul_q6_k_q8_rows, quantize_activations, Q8ActBlock};
 use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
-use crate::runtime::pool::ThreadPool;
 use crate::tokenizer::Tokenizer;
 
 pub use crate::runtime::sampling::{argmax, sample_token, SamplerConfig};
@@ -63,7 +62,6 @@ struct MoeWeights {
 
 pub struct LlamaModel {
     mmap: Arc<Mmap>,
-    pool: Mutex<ThreadPool>,
     n_threads: usize,
     pub summary: GgufSummary,
     pub tokenizer: Tokenizer,
@@ -538,8 +536,7 @@ impl LlamaModel {
             });
         }
 
-        let n_threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let pool = Mutex::new(ThreadPool::new(Arc::clone(&mmap), n_threads));
+        let n_threads = par::default_threads();
         let tokenizer = Tokenizer::new(
             parsed.tokens,
             parsed.merges,
@@ -552,7 +549,6 @@ impl LlamaModel {
         let use_neox_rope = arch_lc.contains("qwen2") || is_bitnet || arch_lc.contains("olmoe");
         Ok(Self {
             mmap,
-            pool,
             n_threads,
             summary,
             tokenizer,
@@ -658,9 +654,9 @@ impl LlamaModel {
     fn matmul(&self, view: &TensorView, x: &[f32], out: &mut [f32]) {
         match view.kind {
             GgmlType::Q8_0 => {
-                if let Ok(pool) = self.pool.lock() {
-                    pool.matmul_q8(&view.range, x, out);
-                }
+                let row_bytes = (x.len() / Q8_0_BLOCK_ELEMS) * Q8_0_BLOCK_BYTES;
+                let data = &self.mmap[view.range.clone()];
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, crate::kernels::q8_0::matmul_q8_0_q8_rows);
             }
             GgmlType::Q4K => {
                 let row_bytes = (x.len() / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
@@ -675,12 +671,35 @@ impl LlamaModel {
             GgmlType::Tq2_0 => {
                 let row_bytes = (x.len() / TQ2_0_BLOCK_ELEMS) * TQ2_0_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
-                matmul_parallel_rows(data, x, out, row_bytes, self.n_threads, dot_tq2_0_row);
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, matmul_tq2_0_q8_rows);
             }
             GgmlType::F16 => {
                 let row_bytes = x.len() * 2;
                 let data = &self.mmap[view.range.clone()];
-                matmul_parallel_rows(data, x, out, row_bytes, self.n_threads, dot_f16_row);
+                let rows = out.len();
+                if self.n_threads <= 1 || rows < 64 {
+                    matmul_f16_rows(data, x, out, 0, row_bytes);
+                } else {
+                    let chunk = rows.div_ceil(self.n_threads);
+                    let out_addr = out.as_mut_ptr() as usize;
+                    let pool = par::global_par_pool();
+                    let workers = self.n_threads.min(rows.div_ceil(chunk));
+                    pool.parallel_for(workers, &|tid| {
+                        let r_start = tid * chunk;
+                        let r_end = (r_start + chunk).min(rows);
+                        if r_start >= r_end {
+                            return;
+                        }
+                        // SAFETY: disjoint [r_start..r_end) slices; `parallel_for` joins all workers.
+                        let slice = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                (out_addr as *mut f32).add(r_start),
+                                r_end - r_start,
+                            )
+                        };
+                        matmul_f16_rows(data, x, slice, r_start, row_bytes);
+                    });
+                }
             }
             _ => out.fill(0.0),
         }
@@ -848,35 +867,104 @@ impl InferenceSession<'_> {
                 order.truncate(moe.top_k);
 
                 self.xb2.fill(0.0);
+                let k = order.len();
                 let gate_bytes = moe.gate_exps.range.len() / moe.n_experts;
                 let up_bytes = moe.up_exps.range.len() / moe.n_experts;
                 let down_bytes = moe.down_exps.range.len() / moe.n_experts;
-                let mut expert_out = vec![0.0f32; m.dim];
-                for &exp_idx in &order {
-                    let w = router_logits[exp_idx];
-                    let g_start = moe.gate_exps.range.start + exp_idx * gate_bytes;
-                    let u_start = moe.up_exps.range.start + exp_idx * up_bytes;
-                    let d_start = moe.down_exps.range.start + exp_idx * down_bytes;
-                    let g_view = TensorView {
-                        range: g_start..g_start + gate_bytes,
-                        kind: moe.gate_exps.kind,
-                    };
-                    let u_view = TensorView {
-                        range: u_start..u_start + up_bytes,
-                        kind: moe.up_exps.kind,
-                    };
-                    let d_view = TensorView {
-                        range: d_start..d_start + down_bytes,
-                        kind: moe.down_exps.kind,
-                    };
-                    m.matmul(&g_view, &self.xb, &mut self.hb);
-                    m.matmul(&u_view, &self.xb, &mut self.hb2);
-                    for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
-                        *g = silu(*g) * u;
+                let gate_row_bytes = (m.dim / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
+                let down_row_bytes = (m.hidden_dim / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
+
+                if moe.gate_exps.kind == GgmlType::Q4K
+                    && moe.up_exps.kind == GgmlType::Q4K
+                    && moe.down_exps.kind == GgmlType::Q6K
+                {
+                    let mut y_xb = Vec::new();
+                    quantize_activations(&self.xb, &mut y_xb);
+                    let mut hidden_all = vec![0.0f32; k * m.hidden_dim];
+                    let mut partial_out = vec![0.0f32; k * m.dim];
+                    let g_data = &m.mmap[moe.gate_exps.range.clone()];
+                    let u_data = &m.mmap[moe.up_exps.range.clone()];
+                    let d_data = &m.mmap[moe.down_exps.range.clone()];
+                    let hidden_addr = hidden_all.as_mut_ptr() as usize;
+                    let partial_addr = partial_out.as_mut_ptr() as usize;
+                    let pool = par::global_par_pool();
+                    let workers = m.n_threads.min(k);
+                    let order_ref = &order;
+                    let y_xb_ref = &y_xb;
+                    let xb_ref = &self.xb;
+                    let dim = m.dim;
+                    let hdim = m.hidden_dim;
+
+                    pool.parallel_for(workers, &|tid| {
+                        let mut h_up = vec![0.0f32; hdim];
+                        let mut y_h = Vec::new();
+                        let mut slot = tid;
+                        while slot < k {
+                            let exp_idx = order_ref[slot];
+                            let g_slice = &g_data[exp_idx * gate_bytes..(exp_idx + 1) * gate_bytes];
+                            let u_slice = &u_data[exp_idx * up_bytes..(exp_idx + 1) * up_bytes];
+                            let d_slice = &d_data[exp_idx * down_bytes..(exp_idx + 1) * down_bytes];
+                            // SAFETY: each `slot` is processed by exactly one worker, so output slices are disjoint.
+                            let h_gate = unsafe {
+                                std::slice::from_raw_parts_mut(
+                                    (hidden_addr as *mut f32).add(slot * hdim),
+                                    hdim,
+                                )
+                            };
+                            matmul_q4_k_q8_rows(g_slice, y_xb_ref, xb_ref, h_gate, 0, gate_row_bytes);
+                            matmul_q4_k_q8_rows(u_slice, y_xb_ref, xb_ref, &mut h_up, 0, gate_row_bytes);
+                            for (g, &u) in h_gate.iter_mut().zip(h_up.iter()) {
+                                *g = silu(*g) * u;
+                            }
+                            y_h.clear();
+                            quantize_activations(h_gate, &mut y_h);
+                            // SAFETY: each `slot` writes strictly disjoint indices [slot*dim..(slot+1)*dim).
+                            let p_out = unsafe {
+                                std::slice::from_raw_parts_mut(
+                                    (partial_addr as *mut f32).add(slot * dim),
+                                    dim,
+                                )
+                            };
+                            matmul_q6_k_q8_rows(d_slice, &y_h, h_gate, p_out, 0, down_row_bytes);
+                            slot += workers;
+                        }
+                    });
+
+                    for (slot, &exp_idx) in order.iter().enumerate() {
+                        let w = router_logits[exp_idx];
+                        let p_out = &partial_out[slot * m.dim..(slot + 1) * m.dim];
+                        for (dst, &val) in self.xb2.iter_mut().zip(p_out.iter()) {
+                            *dst = w.mul_add(val, *dst);
+                        }
                     }
-                    m.matmul(&d_view, &self.hb, &mut expert_out);
-                    for (dst, &val) in self.xb2.iter_mut().zip(expert_out.iter()) {
-                        *dst = w.mul_add(val, *dst);
+                } else {
+                    let mut expert_out = vec![0.0f32; m.dim];
+                    for &exp_idx in &order {
+                        let w = router_logits[exp_idx];
+                        let g_start = moe.gate_exps.range.start + exp_idx * gate_bytes;
+                        let u_start = moe.up_exps.range.start + exp_idx * up_bytes;
+                        let d_start = moe.down_exps.range.start + exp_idx * down_bytes;
+                        let g_view = TensorView {
+                            range: g_start..g_start + gate_bytes,
+                            kind: moe.gate_exps.kind,
+                        };
+                        let u_view = TensorView {
+                            range: u_start..u_start + up_bytes,
+                            kind: moe.up_exps.kind,
+                        };
+                        let d_view = TensorView {
+                            range: d_start..d_start + down_bytes,
+                            kind: moe.down_exps.kind,
+                        };
+                        m.matmul(&g_view, &self.xb, &mut self.hb);
+                        m.matmul(&u_view, &self.xb, &mut self.hb2);
+                        for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                            *g = silu(*g) * u;
+                        }
+                        m.matmul(&d_view, &self.hb, &mut expert_out);
+                        for (dst, &val) in self.xb2.iter_mut().zip(expert_out.iter()) {
+                            *dst = w.mul_add(val, *dst);
+                        }
                     }
                 }
                 for (dst, &delta) in self.x.iter_mut().zip(self.xb2.iter()) {
@@ -953,6 +1041,17 @@ unsafe fn dot_f16_row_avx2_f16c(row_bytes: &[u8], x: &[f32]) -> f32 {
         acc1 = _mm256_fmadd_ps(_mm256_cvtph_ps(h1), x1, acc1);
         i += 16;
     }
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n.
+        let (h0, x0) = unsafe {
+            (
+                _mm_loadu_si128(w_ptr.add(i * 2).cast()),
+                _mm256_loadu_ps(x_ptr.add(i)),
+            )
+        };
+        acc0 = _mm256_fmadd_ps(_mm256_cvtph_ps(h0), x0, acc0);
+        i += 8;
+    }
     let acc = _mm256_add_ps(acc0, acc1);
     let hi = _mm256_extractf128_ps::<1>(acc);
     let lo = _mm256_castps256_ps128(acc);
@@ -968,18 +1067,43 @@ unsafe fn dot_f16_row_avx2_f16c(row_bytes: &[u8], x: &[f32]) -> f32 {
     sum
 }
 
-fn dot_f16_row(row_bytes: &[u8], x: &[f32]) -> f32 {
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "f16c", enable = "fma")]
+unsafe fn matmul_f16_rows_avx2_f16c(
+    data: &[u8],
+    x: &[f32],
+    out: &mut [f32],
+    start_row: usize,
+    row_bytes: usize,
+) {
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        // SAFETY: Caller verified AVX2+F16C+FMA support.
+        *dst = unsafe { dot_f16_row_avx2_f16c(row, x) };
+    }
+}
+
+fn matmul_f16_rows(data: &[u8], x: &[f32], out: &mut [f32], start_row: usize, row_bytes: usize) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2")
         && std::arch::is_x86_feature_detected!("f16c")
         && std::arch::is_x86_feature_detected!("fma")
     {
         // SAFETY: runtime feature check verified AVX2, F16C, and FMA support.
-        return unsafe { dot_f16_row_avx2_f16c(row_bytes, x) };
+        unsafe {
+            matmul_f16_rows_avx2_f16c(data, x, out, start_row, row_bytes);
+        }
+        return;
     }
-    dot_f16_row_scalar(row_bytes, x)
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        *dst = dot_f16_row_scalar(row, x);
+    }
 }
 
+#[allow(dead_code)]
 fn matmul_parallel_rows(
     data: &[u8],
     x: &[f32],

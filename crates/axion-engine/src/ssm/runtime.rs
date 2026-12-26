@@ -10,7 +10,7 @@ use memmap2::Mmap;
 use crate::error::{EngineError, EngineResult};
 use crate::gguf::types::GgmlType;
 use crate::gguf::{parse_gguf_with_vocab, GgufSummary, TensorInfo};
-use crate::kernels::q8_0::{dequantize_q8_0_block, dot_q8_0, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
+use crate::kernels::q8_0::{dequantize_q8_0_block, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
 use crate::math::{rmsnorm, silu};
 use crate::ssm::mamba2::{Mamba2Config, Mamba2State};
 use crate::tokenizer::Tokenizer;
@@ -210,6 +210,76 @@ impl Mamba2Session {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn ssm_update_row_avx2(
+    hs: &mut [f32],
+    bg: &[f32],
+    cg: &[f32],
+    da: f32,
+    dt_x: f32,
+) -> f32 {
+    use std::arch::x86_64::{
+        _mm256_add_ps, _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps,
+        _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+        _mm_add_ps, _mm_cvtss_f32, _mm_movehl_ps, _mm_shuffle_ps,
+    };
+    let n = hs.len().min(bg.len()).min(cg.len());
+    let v_da = _mm256_set1_ps(da);
+    let v_dtx = _mm256_set1_ps(dt_x);
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    let hp = hs.as_mut_ptr();
+    let bp = bg.as_ptr();
+    let cp = cg.as_ptr();
+    while i + 16 <= n {
+        // SAFETY: i + 16 <= n <= min(hs.len(), bg.len(), cg.len()).
+        unsafe {
+            let h0 = _mm256_loadu_ps(hp.add(i));
+            let b0 = _mm256_loadu_ps(bp.add(i));
+            let c0 = _mm256_loadu_ps(cp.add(i));
+            let s0 = _mm256_fmadd_ps(h0, v_da, _mm256_mul_ps(v_dtx, b0));
+            _mm256_storeu_ps(hp.add(i), s0);
+            acc0 = _mm256_fmadd_ps(s0, c0, acc0);
+
+            let h1 = _mm256_loadu_ps(hp.add(i + 8));
+            let b1 = _mm256_loadu_ps(bp.add(i + 8));
+            let c1 = _mm256_loadu_ps(cp.add(i + 8));
+            let s1 = _mm256_fmadd_ps(h1, v_da, _mm256_mul_ps(v_dtx, b1));
+            _mm256_storeu_ps(hp.add(i + 8), s1);
+            acc1 = _mm256_fmadd_ps(s1, c1, acc1);
+        }
+        i += 16;
+    }
+    while i + 8 <= n {
+        // SAFETY: i + 8 <= n <= min(hs.len(), bg.len(), cg.len()).
+        unsafe {
+            let h0 = _mm256_loadu_ps(hp.add(i));
+            let b0 = _mm256_loadu_ps(bp.add(i));
+            let c0 = _mm256_loadu_ps(cp.add(i));
+            let s0 = _mm256_fmadd_ps(h0, v_da, _mm256_mul_ps(v_dtx, b0));
+            _mm256_storeu_ps(hp.add(i), s0);
+            acc0 = _mm256_fmadd_ps(s0, c0, acc0);
+        }
+        i += 8;
+    }
+    let acc = _mm256_add_ps(acc0, acc1);
+    let hi = _mm256_extractf128_ps::<1>(acc);
+    let lo = _mm256_castps256_ps128(acc);
+    let s4 = _mm_add_ps(lo, hi);
+    let s2 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+    let s1 = _mm_add_ps(s2, _mm_shuffle_ps::<0x55>(s2, s2));
+    let mut yv = _mm_cvtss_f32(s1);
+    while i < n {
+        let s = hs[i].mul_add(da, dt_x * bg[i]);
+        hs[i] = s;
+        yv = s.mul_add(cg[i], yv);
+        i += 1;
+    }
+    yv
+}
+
 fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         x
@@ -320,32 +390,36 @@ fn load_f32(
 }
 
 fn matmul_q8_parallel(data: &[u8], x: &[f32], out: &mut [f32], row_bytes: usize, n_threads: usize) {
-    let rows = out.len();
-    if n_threads <= 1 || rows < 64 {
-        for (r, dst) in out.iter_mut().enumerate() {
-            *dst = dot_q8_0(&data[r * row_bytes..(r + 1) * row_bytes], x);
-        }
-        return;
+    thread_local! {
+        static Q8_ACT_SCRATCH: std::cell::RefCell<Vec<crate::kernels::q8_act::Q8ActBlock>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
-    let chunk = rows.div_ceil(n_threads);
-    let out_addr = out.as_mut_ptr() as usize;
-    let pool = crate::runtime::par::global_par_pool();
-    let workers = n_threads.min(rows.div_ceil(chunk));
-    pool.parallel_for(workers, &|tid| {
-        let r_start = tid * chunk;
-        let r_end = (r_start + chunk).min(rows);
-        if r_start >= r_end {
+    Q8_ACT_SCRATCH.with(|cell| {
+        let mut y = cell.borrow_mut();
+        crate::kernels::q8_act::quantize_activations(x, &mut y);
+        let rows = out.len();
+        if n_threads <= 1 || rows.saturating_mul(x.len()) < 262_144 {
+            crate::kernels::q8_0::matmul_q8_0_q8_rows(data, &y, x, out, 0, row_bytes);
             return;
         }
-        // SAFETY: each worker writes strictly disjoint indices [r_start..r_end) of `out`,
-        // and `parallel_for` blocks until every worker completes.
-        let slice = unsafe {
-            std::slice::from_raw_parts_mut((out_addr as *mut f32).add(r_start), r_end - r_start)
-        };
-        for (offset, dst) in slice.iter_mut().enumerate() {
-            let r = r_start + offset;
-            *dst = dot_q8_0(&data[r * row_bytes..(r + 1) * row_bytes], x);
-        }
+        let chunk = rows.div_ceil(n_threads);
+        let out_addr = out.as_mut_ptr() as usize;
+        let y_ref: &[crate::kernels::q8_act::Q8ActBlock] = &y;
+        let pool = crate::runtime::par::global_par_pool();
+        let workers = n_threads.min(rows.div_ceil(chunk));
+        pool.parallel_for(workers, &|tid| {
+            let r_start = tid * chunk;
+            let r_end = (r_start + chunk).min(rows);
+            if r_start >= r_end {
+                return;
+            }
+            // SAFETY: each worker writes strictly disjoint indices [r_start..r_end) of `out`,
+            // and `parallel_for` blocks until every worker completes.
+            let slice = unsafe {
+                std::slice::from_raw_parts_mut((out_addr as *mut f32).add(r_start), r_end - r_start)
+            };
+            crate::kernels::q8_0::matmul_q8_0_q8_rows(data, y_ref, x, slice, r_start, row_bytes);
+        });
     });
 }
 
@@ -484,8 +558,7 @@ impl Mamba2Model {
             summary.bos_token_id,
             summary.eos_token_id,
         );
-        let n_threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZeroUsize::get);
+        let n_threads = crate::runtime::par::default_threads();
 
         Ok(Self {
             summary,
@@ -562,6 +635,12 @@ impl Mamba2Model {
         let d_conv = self.d_conv;
         let group_size = n_heads / self.n_groups;
 
+        #[cfg(target_arch = "x86_64")]
+        let has_avx2_fma = std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma");
+        #[cfg(not(target_arch = "x86_64"))]
+        let has_avx2_fma = false;
+
         for ((lw, st), conv_buf) in self.layers.iter().zip(session.states.iter_mut()).zip(session.conv_bufs.iter_mut()) {
             rmsnorm(&mut session.xb, &session.x, &lw.attn_norm, self.rms_eps);
             matmul_q8_parallel(
@@ -594,7 +673,7 @@ impl Mamba2Model {
             let b_vec = &session.xbc[d_inner..d_inner + self.n_groups * state_size];
             let c_vec = &session.xbc[d_inner + self.n_groups * state_size..conv_dim];
 
-            // Selective SSM recurrence.
+            // Selective SSM recurrence (single-threaded AVX2+FMA avoids 24 barriers/token).
             for h in 0..n_heads {
                 let g = h / group_size;
                 let dt = softplus(dt_raw[h] + lw.ssm_dt_bias[h]);
@@ -609,12 +688,25 @@ impl Mamba2Model {
                     let xp = x_ssm[x_base + p];
                     let dt_x = dt * xp;
                     let hs = &mut st.h[h_base + p * state_size..h_base + (p + 1) * state_size];
-                    let mut yv = 0.0f32;
-                    for ((slot, &bv), &cv) in hs.iter_mut().zip(bg.iter()).zip(cg.iter()) {
-                        let s = (*slot).mul_add(da, dt_x * bv);
-                        *slot = s;
-                        yv = s.mul_add(cv, yv);
-                    }
+                    let yv = if has_avx2_fma {
+                        #[cfg(target_arch = "x86_64")]
+                        {
+                            // SAFETY: runtime check above confirmed AVX2 and FMA support.
+                            unsafe { ssm_update_row_avx2(hs, bg, cg, da, dt_x) }
+                        }
+                        #[cfg(not(target_arch = "x86_64"))]
+                        {
+                            0.0f32
+                        }
+                    } else {
+                        let mut acc = 0.0f32;
+                        for ((slot, &bv), &cv) in hs.iter_mut().zip(bg.iter()).zip(cg.iter()) {
+                            let s = (*slot).mul_add(da, dt_x * bv);
+                            *slot = s;
+                            acc = s.mul_add(cv, acc);
+                        }
+                        acc
+                    };
                     session.y[x_base + p] = dh.mul_add(xp, yv);
                 }
             }
