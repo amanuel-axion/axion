@@ -1,3 +1,17 @@
+export function formatModelName(raw: string, alias?: string): string {
+  const lower = (raw + " " + (alias ?? "")).toLowerCase();
+  if (/^[0-9a-f]{20,}$/i.test(raw.trim()) || lower.includes("bitnet")) {
+    return "BitNet b1.58 2B4T";
+  }
+  if (lower.includes("mamba2") || lower.includes("mamba-2")) {
+    return "Mamba-2 130M";
+  }
+  if (raw.toLowerCase() === "qwen2.5-3b-instruct") {
+    return "Qwen 2.5 3B Instruct";
+  }
+  return raw;
+}
+
 import { useState } from "react";
 
 interface ModelAvatarProps {

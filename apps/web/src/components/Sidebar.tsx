@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, MessageSquare, Moon, Pencil, Pin, SquarePen, Sun, Trash2 } from "lucide-react";
 import type { ChatSession, LocalModel, ServerStatus } from "../types";
 import { Plus } from "lucide-react";
-import { ModelAvatar } from "./ModelAvatar";
+import { formatModelName, ModelAvatar } from "./ModelAvatar";
 import { ModelManagerModal } from "./ModelManagerModal";
 
 interface SidebarProps {
@@ -240,9 +240,9 @@ export function Sidebar({
               }`}
             >
               <div className="flex min-w-0 items-center gap-2.5">
-                <ModelAvatar name={m.name} size="md" />
+                <ModelAvatar name={formatModelName(m.name, m.alias)} size="md" />
                 <div className="min-w-0">
-                  <div className="truncate text-[13px] font-medium leading-tight">{m.name}</div>
+                  <div className="truncate text-[13px] font-medium leading-tight">{formatModelName(m.name, m.alias)}</div>
                   <div className="mt-0.5 truncate font-mono text-[10.5px] leading-tight text-[var(--muted)]">
                     {switching === m.alias
                       ? "Loading..."
@@ -272,7 +272,7 @@ export function Sidebar({
         </div>
 
         {current && (
-          <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+          <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
             <div className="flex items-center justify-between text-[12px]">
               <span className="font-medium text-[var(--fg)]">Memory</span>
               <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted)]">

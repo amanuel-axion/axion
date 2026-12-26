@@ -201,6 +201,14 @@ fn longest_common_prefix(a: &[usize], b: &[usize]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
 }
 
+const STOP_SEQUENCES: &[&str] = &[
+    "\nUser:",
+    "\n\nUser:",
+    "<|eot_id|>",
+    "<|im_end|>",
+    "<|end_of_text|>",
+];
+
 fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<usize>) {
     let formatted = handle.tpl.format_multi_turn(&job.messages);
     let prompt_ids = handle.model.tokenizer().encode(&formatted);
@@ -251,6 +259,7 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
 
     let gen_start = Instant::now();
     let mut generated = 0usize;
+    let mut gen_tail = String::new();
     let mut utf8_buf = Vec::<u8>::new();
 
     for _ in 0..job.max_tokens {
@@ -265,6 +274,17 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
 
         let chunk = extract_valid_utf8(&mut utf8_buf);
         if !chunk.is_empty() {
+            gen_tail.push_str(&chunk);
+            if gen_tail.len() > 64 {
+                let drop_at = gen_tail
+                    .char_indices()
+                    .nth(gen_tail.chars().count().saturating_sub(48))
+                    .map_or(0, |(idx, _)| idx);
+                gen_tail.drain(..drop_at);
+            }
+            if STOP_SEQUENCES.iter().any(|seq| gen_tail.ends_with(seq)) {
+                break;
+            }
             let data = format!(r#"{{"text":"{}"}}"#, json_escape(&chunk));
             if send_sse_event(&mut job.stream, "token", &data).is_err() {
                 return;

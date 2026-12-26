@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronUp, FileText, Paperclip, SlidersHorizontal, Square, X } from "lucide-react";
 import type { LocalModel } from "../types";
-import { ModelAvatar } from "./ModelAvatar";
+import { formatModelName, ModelAvatar } from "./ModelAvatar";
 
 export interface AttachedFile {
   id: string;
@@ -192,9 +192,9 @@ export function Composer({
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <ModelAvatar name={m.name} size="md" />
+                          <ModelAvatar name={formatModelName(m.name, m.alias)} size="md" />
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold">{m.name}</div>
+                            <div className="truncate text-xs font-semibold">{formatModelName(m.name, m.alias)}</div>
                             <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-[var(--muted)]">
                               <span>{m.quant}</span>
                               <span>·</span>
@@ -294,7 +294,7 @@ export function Composer({
           ) : (
             <button
               onClick={onSend}
-              disabled={!value.trim()}
+              disabled={!value.trim() && attachments.length === 0}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--send-bg)] text-[var(--send-fg)] transition hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-30"
               title="Send message"
             >

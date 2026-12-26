@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { fetchModels, fetchStatus, streamChat, switchModel } from "./api";
 import type { ApiMessage } from "./api";
 import { Composer, type AttachedFile } from "./components/Composer";
@@ -59,6 +60,7 @@ export function App() {
   const [activeId, setActiveId] = useState<string>(() => loadSessions()[0].id);
   const [input, setInput] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [theme, setTheme] = useState<"dark" | "light">(loadTheme);
   const [temperature, setTemperature] = useState(0.0);
   const [topP, setTopP] = useState(0.9);
@@ -298,6 +300,7 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--fg)] transition-colors">
+      {sidebarOpen && (
       <Sidebar
         status={status}
         models={models}
@@ -313,6 +316,7 @@ export function App() {
         onRenameSession={handleRenameSession}
         onSwitchModel={handleSwitchModel}
       />
+      )}
 
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-center border-b border-[var(--border)] px-4">

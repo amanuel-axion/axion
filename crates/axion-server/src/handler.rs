@@ -367,18 +367,28 @@ fn extract_json_messages(body: &str) -> Vec<ChatMessage> {
 }
 
 fn detect_quant_label(tensors: &[axion_engine::gguf::TensorInfo]) -> &'static str {
+    let mut has_tq2 = false;
+    let mut has_tq1 = false;
     let mut has_q4k = false;
     let mut has_q6k = false;
     let mut has_q8 = false;
     let mut has_f16 = false;
     for t in tensors {
         match format!("{:?}", t.ggml_type).as_str() {
+            "Tq2_0" | "TQ2_0" => has_tq2 = true,
+            "Tq1_0" | "TQ1_0" => has_tq1 = true,
             "Q4K" | "Q4_K" => has_q4k = true,
             "Q6K" | "Q6_K" => has_q6k = true,
             "Q8_0" => has_q8 = true,
             "F16" => has_f16 = true,
             _ => {}
         }
+    }
+    if has_tq2 {
+        return "TQ2_0";
+    }
+    if has_tq1 {
+        return "TQ1_0";
     }
     if has_q4k && has_q6k {
         "Q4_K_M"
