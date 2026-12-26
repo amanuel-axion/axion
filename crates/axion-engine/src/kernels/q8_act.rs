@@ -1,5 +1,8 @@
+#[cfg(target_arch = "x86_64")]
 use crate::kernels::f16_to_f32;
+#[cfg(target_arch = "x86_64")]
 use crate::kernels::q4_k::{Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
+#[cfg(target_arch = "x86_64")]
 use crate::kernels::q6_k::{Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 
 pub const Q8_ACT_BLOCK: usize = 32;
@@ -49,6 +52,7 @@ pub fn quantize_activations(x: &[f32], out: &mut Vec<Q8ActBlock>) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 const fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
     if j < 4 {
         (q[j] & 63, q[j + 4] & 63)
@@ -248,6 +252,7 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
 /// Computes `Q4_K × Q8` integer dot product when AVX2+FMA is available.
 #[must_use]
 pub fn dot_q4_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) -> f32 {
+    let _ = y_blocks;
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -261,6 +266,7 @@ pub fn dot_q4_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) 
 /// Computes `Q6_K × Q8` integer dot product when AVX2+FMA is available.
 #[must_use]
 pub fn dot_q6_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) -> f32 {
+    let _ = y_blocks;
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {

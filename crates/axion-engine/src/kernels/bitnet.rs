@@ -90,10 +90,10 @@ pub unsafe fn dot_bitnet_i8_neon(packed_w: &[u8], act: &[i8]) -> i32 {
         let base_byte = i / 4;
         for b in 0..4 {
             let byte = packed_w[base_byte + b];
-            codes[b * 4] = (byte & 0b11) as i8;
-            codes[b * 4 + 1] = ((byte >> 2) & 0b11) as i8;
-            codes[b * 4 + 2] = ((byte >> 4) & 0b11) as i8;
-            codes[b * 4 + 3] = ((byte >> 6) & 0b11) as i8;
+            codes[b * 4] = (byte & 0b11).cast_signed();
+            codes[b * 4 + 1] = ((byte >> 2) & 0b11).cast_signed();
+            codes[b * 4 + 2] = ((byte >> 4) & 0b11).cast_signed();
+            codes[b * 4 + 3] = ((byte >> 6) & 0b11).cast_signed();
         }
 
         // SAFETY: `codes` holds 16 initialized bytes and `act[i..i+16]` is in bounds.
