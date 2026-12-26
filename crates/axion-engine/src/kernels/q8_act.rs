@@ -1,8 +1,8 @@
 #[cfg(target_arch = "x86_64")]
 use crate::kernels::f16_to_f32;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", test))]
 use crate::kernels::q4_k::{Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", test))]
 use crate::kernels::q6_k::{Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 
 pub const Q8_ACT_BLOCK: usize = 32;
