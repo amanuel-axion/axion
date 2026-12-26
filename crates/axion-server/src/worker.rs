@@ -275,19 +275,29 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
         let chunk = extract_valid_utf8(&mut utf8_buf);
         if !chunk.is_empty() {
             gen_tail.push_str(&chunk);
-            if gen_tail.len() > 64 {
-                let drop_at = gen_tail
-                    .char_indices()
-                    .nth(gen_tail.chars().count().saturating_sub(48))
-                    .map_or(0, |(idx, _)| idx);
-                gen_tail.drain(..drop_at);
-            }
-            if STOP_SEQUENCES.iter().any(|seq| gen_tail.ends_with(seq)) {
+            if let Some(hit) = STOP_SEQUENCES.iter().find_map(|seq| gen_tail.find(seq)) {
+                let clean = &gen_tail[..hit];
+                if !clean.is_empty() {
+                    let data = format!(r#"{{"text":"{}"}}"#, json_escape(clean));
+                    let _ = send_sse_event(&mut job.stream, "token", &data);
+                }
+                gen_tail.clear();
                 break;
             }
-            let data = format!(r#"{{"text":"{}"}}"#, json_escape(&chunk));
-            if send_sse_event(&mut job.stream, "token", &data).is_err() {
-                return;
+            let holdback: usize = 16;
+            if gen_tail.len() > holdback {
+                let mut emit_end = gen_tail.len() - holdback;
+                while emit_end > 0 && !gen_tail.is_char_boundary(emit_end) {
+                    emit_end -= 1;
+                }
+                if emit_end > 0 {
+                    let emit = gen_tail[..emit_end].to_string();
+                    gen_tail.drain(..emit_end);
+                    let data = format!(r#"{{"text":"{}"}}"#, json_escape(&emit));
+                    if send_sse_event(&mut job.stream, "token", &data).is_err() {
+                        return;
+                    }
+                }
             }
         }
         generated += 1;
@@ -311,6 +321,10 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
         last_next = sample_token(logits, sampler, &mut rng_state);
     }
 
+    if !gen_tail.is_empty() {
+        let data = format!(r#"{{"text":"{}"}}"#, json_escape(&gen_tail));
+        let _ = send_sse_event(&mut job.stream, "token", &data);
+    }
     let elapsed = gen_start.elapsed().as_secs_f64();
     let tok_per_sec = if elapsed > 0.0 {
         (generated as f64) / elapsed

@@ -319,6 +319,7 @@ export function App() {
       )}
 
       <main className="flex min-w-0 flex-1 flex-col">
+        <button type="button" onClick={() => setSidebarOpen((v) => !v)} title={sidebarOpen ? "Hide sidebar" : "Show sidebar"} className="fixed left-3 top-3 z-30 flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]">{sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}</button>
         <header className="flex h-12 shrink-0 items-center justify-center border-b border-[var(--border)] px-4">
           <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5">
             <ModelAvatar name={activeModel?.name ?? status?.active_model ?? "Axion"} size="sm" />

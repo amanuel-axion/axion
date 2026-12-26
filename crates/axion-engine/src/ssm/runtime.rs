@@ -217,15 +217,23 @@ fn matmul_q8_parallel(data: &[u8], x: &[f32], out: &mut [f32], row_bytes: usize,
         return;
     }
     let chunk = rows.div_ceil(n_threads);
-    std::thread::scope(|s| {
-        for (tid, out_chunk) in out.chunks_mut(chunk).enumerate() {
-            let r_start = tid * chunk;
-            s.spawn(move || {
-                for (offset, dst) in out_chunk.iter_mut().enumerate() {
-                    let r = r_start + offset;
-                    *dst = dot_q8_0(&data[r * row_bytes..(r + 1) * row_bytes], x);
-                }
-            });
+    let out_addr = out.as_mut_ptr() as usize;
+    let pool = crate::runtime::par::global_par_pool();
+    let workers = n_threads.min(rows.div_ceil(chunk));
+    pool.parallel_for(workers, &|tid| {
+        let r_start = tid * chunk;
+        let r_end = (r_start + chunk).min(rows);
+        if r_start >= r_end {
+            return;
+        }
+        // SAFETY: each worker writes strictly disjoint indices [r_start..r_end) of `out`,
+        // and `parallel_for` blocks until every worker completes.
+        let slice = unsafe {
+            std::slice::from_raw_parts_mut((out_addr as *mut f32).add(r_start), r_end - r_start)
+        };
+        for (offset, dst) in slice.iter_mut().enumerate() {
+            let r = r_start + offset;
+            *dst = dot_q8_0(&data[r * row_bytes..(r + 1) * row_bytes], x);
         }
     });
 }
