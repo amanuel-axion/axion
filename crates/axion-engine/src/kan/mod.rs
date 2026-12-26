@@ -166,4 +166,19 @@ mod tests {
             out[0]
         );
     }
+
+    #[test]
+    fn bspline_out_of_bounds_clamps_safely() {
+        let grid_size = 5usize;
+        let order = 3usize;
+        let knots = uniform_knots(grid_size, order, 0.0, 1.0);
+        let n_basis = grid_size + order;
+        let mut basis = vec![0.0f32; n_basis];
+        for x in [-10.0f32, -0.001, 0.0, 0.25, 0.5, 0.75, 1.0, 1.001, 10.0] {
+            bspline_basis(x, &knots, order, &mut basis);
+            assert!(basis.iter().all(|v| v.is_finite() && *v >= -1e-6));
+            let sum: f32 = basis.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-4, "x={x} sum={sum}");
+        }
+    }
 }

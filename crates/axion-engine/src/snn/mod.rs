@@ -129,4 +129,51 @@ mod tests {
         assert!((out[2] - 32.0).abs() < 1e-6);
         assert!((spike_sparsity(spikes.len(), 4) - 0.5).abs() < 1e-6);
     }
+
+    #[test]
+    fn sparse_matvec_matches_dense_and_reports_speedup() {
+        let in_dim = 512usize;
+        let out_dim = 512usize;
+        let weights: Vec<f32> = (0..in_dim * out_dim)
+            .map(|i| ((i % 17) as f32 - 8.0) * 0.01)
+            .collect();
+        let mut out_sparse = vec![0.0f32; out_dim];
+        let mut out_dense = vec![0.0f32; out_dim];
+
+        for sparsity_pct in [50usize, 80, 90] {
+            let step = (100 / (100 - sparsity_pct)).max(1);
+            let spikes: Vec<usize> = (0..in_dim).filter(|i| i % step == 0).collect();
+            let mut input_dense = vec![0.0f32; in_dim];
+            for &idx in &spikes {
+                input_dense[idx] = 1.0;
+            }
+
+            let t_sparse = std::time::Instant::now();
+            for _ in 0..20 {
+                sparse_spike_matvec(&spikes, &weights, out_dim, &mut out_sparse);
+            }
+            let sparse_us = t_sparse.elapsed().as_micros();
+
+            let t_dense = std::time::Instant::now();
+            for _ in 0..20 {
+                out_dense.fill(0.0);
+                for (r, &xv) in input_dense.iter().enumerate() {
+                    let row = &weights[r * out_dim..(r + 1) * out_dim];
+                    for (dst, &w) in out_dense.iter_mut().zip(row.iter()) {
+                        *dst = w.mul_add(xv, *dst);
+                    }
+                }
+            }
+            let dense_us = t_dense.elapsed().as_micros();
+
+            for (&a, &b) in out_sparse.iter().zip(out_dense.iter()) {
+                assert!((a - b).abs() < 1e-4, "mismatch {a} vs {b}");
+            }
+            let real_sparsity = spike_sparsity(spikes.len(), in_dim) * 100.0;
+            println!(
+                "SNN {real_sparsity:.1}% sparse: sparse={sparse_us}us dense={dense_us}us ({:.2}x faster)",
+                dense_us as f64 / sparse_us.max(1) as f64
+            );
+        }
+    }
 }
