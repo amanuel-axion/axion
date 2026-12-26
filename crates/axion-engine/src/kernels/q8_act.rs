@@ -66,24 +66,12 @@ const fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::cast_ptr_alignment)]
-unsafe fn dot_u8_i8_32_avx2(u: &[u8; 32], y: &[i8; 32]) -> i32 {
+#[inline]
+unsafe fn hsum_m256i_i32_avx2(p32: std::arch::x86_64::__m256i) -> i32 {
     use std::arch::x86_64::{
-        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-        _mm256_maddubs_epi16, _mm256_set1_epi16, _mm_add_epi32, _mm_cvtsi128_si32,
+        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_add_epi32, _mm_cvtsi128_si32,
         _mm_shuffle_epi32,
     };
-
-    // SAFETY: `u` and `y` are fixed `[_; 32]` arrays so unaligned 32-byte loads stay strictly in bounds.
-    let (vu, vy) = unsafe {
-        (
-            _mm256_loadu_si256(u.as_ptr().cast()),
-            _mm256_loadu_si256(y.as_ptr().cast()),
-        )
-    };
-    let p16 = _mm256_maddubs_epi16(vu, vy);
-    let ones = _mm256_set1_epi16(1);
-    let p32 = _mm256_madd_epi16(p16, ones);
     let hi = _mm256_extracti128_si256::<1>(p32);
     let lo = _mm256_castsi256_si128(p32);
     let s4 = _mm_add_epi32(lo, hi);
@@ -94,25 +82,12 @@ unsafe fn dot_u8_i8_32_avx2(u: &[u8; 32], y: &[i8; 32]) -> i32 {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::cast_ptr_alignment)]
-unsafe fn dot_u8_i8_32_split16_avx2(u: &[u8; 32], y: &[i8; 32]) -> (i32, i32) {
+#[inline]
+unsafe fn hsum_m256i_split16_avx2(p32: std::arch::x86_64::__m256i) -> (i32, i32) {
     use std::arch::x86_64::{
-        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-        _mm256_maddubs_epi16, _mm256_set1_epi16, _mm_add_epi32, _mm_cvtsi128_si32,
+        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm_add_epi32, _mm_cvtsi128_si32,
         _mm_shuffle_epi32,
     };
-
-    // SAFETY: `u` and `y` are fixed `[_; 32]` arrays so unaligned 32-byte loads stay strictly in bounds.
-    let (vu, vy) = unsafe {
-        (
-            _mm256_loadu_si256(u.as_ptr().cast()),
-            _mm256_loadu_si256(y.as_ptr().cast()),
-        )
-    };
-    let p16 = _mm256_maddubs_epi16(vu, vy);
-    let ones = _mm256_set1_epi16(1);
-    let p32 = _mm256_madd_epi16(p16, ones);
-
     let lo = _mm256_castsi256_si128(p32);
     let lo2 = _mm_add_epi32(lo, _mm_shuffle_epi32::<0x4e>(lo));
     let lo1 = _mm_add_epi32(lo2, _mm_shuffle_epi32::<0x01>(lo2));
@@ -126,13 +101,15 @@ unsafe fn dot_u8_i8_32_split16_avx2(u: &[u8; 32], y: &[i8; 32]) -> (i32, i32) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+#[allow(clippy::cast_ptr_alignment)]
 unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
     use std::arch::x86_64::{
-        _mm256_and_si256, _mm256_loadu_si256, _mm256_set1_epi8, _mm256_srli_epi16,
-        _mm256_storeu_si256,
+        _mm256_and_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16,
+        _mm256_set1_epi16, _mm256_set1_epi8, _mm256_srli_epi16,
     };
 
     let mask_0f = _mm256_set1_epi8(0x0f);
+    let ones = _mm256_set1_epi16(1);
     let mut total = 0.0f32;
     let blocks_per_super = Q4_K_BLOCK_ELEMS / Q8_ACT_BLOCK;
 
@@ -154,24 +131,16 @@ unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
             let y0 = &y_sup[j];
             let y1 = &y_sup[j + 1];
 
-            let mut u_lo = [0u8; 32];
-            let mut u_hi = [0u8; 32];
-            // SAFETY: `qs[group*32 .. (group+1)*32]` has 32 bytes; `u_lo` and `u_hi` are 32-byte arrays.
-            unsafe {
-                let qv = _mm256_loadu_si256(qs.as_ptr().add(group * 32).cast());
-                _mm256_storeu_si256(u_lo.as_mut_ptr().cast(), _mm256_and_si256(qv, mask_0f));
-                _mm256_storeu_si256(
-                    u_hi.as_mut_ptr().cast(),
-                    _mm256_and_si256(_mm256_srli_epi16::<4>(qv), mask_0f),
-                );
-            }
-
-            // SAFETY: Runtime check in caller confirmed AVX2 support.
+            // SAFETY: `qs[group*32..(group+1)*32]` and `y0.qs`/`y1.qs` are 32 bytes in bounds; AVX2 verified by caller.
             let (dot0, dot1) = unsafe {
-                (
-                    dot_u8_i8_32_avx2(&u_lo, &y0.qs),
-                    dot_u8_i8_32_avx2(&u_hi, &y1.qs),
-                )
+                let qv = _mm256_loadu_si256(qs.as_ptr().add(group * 32).cast());
+                let vu_lo = _mm256_and_si256(qv, mask_0f);
+                let vu_hi = _mm256_and_si256(_mm256_srli_epi16::<4>(qv), mask_0f);
+                let vy0 = _mm256_loadu_si256(y0.qs.as_ptr().cast());
+                let vy1 = _mm256_loadu_si256(y1.qs.as_ptr().cast());
+                let p0 = _mm256_madd_epi16(_mm256_maddubs_epi16(vu_lo, vy0), ones);
+                let p1 = _mm256_madd_epi16(_mm256_maddubs_epi16(vu_hi, vy1), ones);
+                (hsum_m256i_i32_avx2(p0), hsum_m256i_i32_avx2(p1))
             };
 
             let s0 = f32::from(sc0);
@@ -193,7 +162,20 @@ unsafe fn dot_q4_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+#[allow(clippy::cast_ptr_alignment)]
 unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
+    use std::arch::x86_64::{
+        _mm256_and_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16,
+        _mm256_or_si256, _mm256_set1_epi16, _mm256_set1_epi8, _mm256_slli_epi16,
+        _mm256_srli_epi16,
+    };
+
+    let mask_0f = _mm256_set1_epi8(0x0f);
+    let mask_03 = _mm256_set1_epi8(0x03);
+    let mask_0c = _mm256_set1_epi8(0x0c);
+    let mask_30 = _mm256_set1_epi8(0x30);
+    let ones_u8 = _mm256_set1_epi8(1);
+    let ones_i16 = _mm256_set1_epi16(1);
     let mut total = 0.0f32;
     let blocks_per_super = Q6_K_BLOCK_ELEMS / Q8_ACT_BLOCK;
 
@@ -214,28 +196,40 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
             let sc_b = half * 8;
             let yb = half * 4;
 
-            let mut u1 = [0u8; 32];
-            let mut u2 = [0u8; 32];
-            let mut u3 = [0u8; 32];
-            let mut u4 = [0u8; 32];
-            for l in 0..32 {
-                let ql_lo = ql[ql_b + l];
-                let ql_hi = ql[ql_b + l + 32];
-                let qh_byte = qh[qh_b + l];
-                u1[l] = (ql_lo & 0x0f) | ((qh_byte & 0x03) << 4);
-                u2[l] = (ql_hi & 0x0f) | (((qh_byte >> 2) & 0x03) << 4);
-                u3[l] = (ql_lo >> 4) | (((qh_byte >> 4) & 0x03) << 4);
-                u4[l] = (ql_hi >> 4) | (((qh_byte >> 6) & 0x03) << 4);
-            }
+            // SAFETY: `ql[ql_b..ql_b+64]` and `qh[qh_b..qh_b+32]` stay in bounds; AVX2 verified by caller.
+            let u_vecs = unsafe {
+                let vql_lo = _mm256_loadu_si256(ql.as_ptr().add(ql_b).cast());
+                let vql_hi = _mm256_loadu_si256(ql.as_ptr().add(ql_b + 32).cast());
+                let vqh = _mm256_loadu_si256(qh.as_ptr().add(qh_b).cast());
 
-            let y_arr = [&y_sup[yb], &y_sup[yb + 1], &y_sup[yb + 2], &y_sup[yb + 3]];
-            let u_arr = [&u1, &u2, &u3, &u4];
-            for q_idx in 0..4 {
-                let y = y_arr[q_idx];
-                // SAFETY: Runtime check in caller confirmed AVX2 support.
-                let (d_lo, d_hi) = unsafe { dot_u8_i8_32_split16_avx2(u_arr[q_idx], &y.qs) };
-                let b_lo: i32 = y.qs[0..16].iter().map(|&v| i32::from(v)).sum();
-                let b_hi: i32 = y.qs[16..32].iter().map(|&v| i32::from(v)).sum();
+                let u1 = _mm256_or_si256(
+                    _mm256_and_si256(vql_lo, mask_0f),
+                    _mm256_slli_epi16::<4>(_mm256_and_si256(vqh, mask_03)),
+                );
+                let u2 = _mm256_or_si256(
+                    _mm256_and_si256(vql_hi, mask_0f),
+                    _mm256_slli_epi16::<2>(_mm256_and_si256(vqh, mask_0c)),
+                );
+                let u3 = _mm256_or_si256(
+                    _mm256_and_si256(_mm256_srli_epi16::<4>(vql_lo), mask_0f),
+                    _mm256_and_si256(vqh, mask_30),
+                );
+                let u4 = _mm256_or_si256(
+                    _mm256_and_si256(_mm256_srli_epi16::<4>(vql_hi), mask_0f),
+                    _mm256_and_si256(_mm256_srli_epi16::<2>(vqh), mask_30),
+                );
+                [u1, u2, u3, u4]
+            };
+
+            for (q_idx, vu) in u_vecs.into_iter().enumerate() {
+                let y = &y_sup[yb + q_idx];
+                // SAFETY: `y.qs` is a 32-byte array; AVX2 verified by caller.
+                let ((d_lo, d_hi), (b_lo, b_hi)) = unsafe {
+                    let vy = _mm256_loadu_si256(y.qs.as_ptr().cast());
+                    let pd = _mm256_madd_epi16(_mm256_maddubs_epi16(vu, vy), ones_i16);
+                    let pb = _mm256_madd_epi16(_mm256_maddubs_epi16(ones_u8, vy), ones_i16);
+                    (hsum_m256i_split16_avx2(pd), hsum_m256i_split16_avx2(pb))
+                };
                 let s_lo = i32::from(scales[sc_b + q_idx * 2].cast_signed());
                 let s_hi = i32::from(scales[sc_b + q_idx * 2 + 1].cast_signed());
                 let acc_i32 = s_lo * (d_lo - 32 * b_lo) + s_hi * (d_hi - 32 * b_hi);
@@ -247,6 +241,90 @@ unsafe fn dot_q6_k_q8_row_avx2(row: &[u8], y_blocks: &[Q8ActBlock]) -> f32 {
         }
     }
     total
+}
+
+/// Multiplies a contiguous slice of `Q4_K` rows by quantized `Q8` activations.
+pub fn matmul_q4_k_q8_rows(
+    data: &[u8],
+    y_blocks: &[Q8ActBlock],
+    x_fallback: &[f32],
+    out: &mut [f32],
+    start_row: usize,
+    row_bytes: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: Runtime check above confirmed AVX2 and FMA support.
+        unsafe {
+            matmul_q4_k_q8_rows_avx2(data, y_blocks, out, start_row, row_bytes);
+        }
+        return;
+    }
+    let _ = y_blocks;
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        *dst = crate::kernels::q4_k::dot_q4_k_row(row, x_fallback);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn matmul_q4_k_q8_rows_avx2(
+    data: &[u8],
+    y_blocks: &[Q8ActBlock],
+    out: &mut [f32],
+    start_row: usize,
+    row_bytes: usize,
+) {
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        // SAFETY: Caller verified AVX2+FMA support.
+        *dst = unsafe { dot_q4_k_q8_row_avx2(row, y_blocks) };
+    }
+}
+
+/// Multiplies a contiguous slice of `Q6_K` rows by quantized `Q8` activations.
+pub fn matmul_q6_k_q8_rows(
+    data: &[u8],
+    y_blocks: &[Q8ActBlock],
+    x_fallback: &[f32],
+    out: &mut [f32],
+    start_row: usize,
+    row_bytes: usize,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: Runtime check above confirmed AVX2 and FMA support.
+        unsafe {
+            matmul_q6_k_q8_rows_avx2(data, y_blocks, out, start_row, row_bytes);
+        }
+        return;
+    }
+    let _ = y_blocks;
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        *dst = crate::kernels::q6_k::dot_q6_k_row(row, x_fallback);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn matmul_q6_k_q8_rows_avx2(
+    data: &[u8],
+    y_blocks: &[Q8ActBlock],
+    out: &mut [f32],
+    start_row: usize,
+    row_bytes: usize,
+) {
+    for (offset, dst) in out.iter_mut().enumerate() {
+        let r = start_row + offset;
+        let row = &data[r * row_bytes..(r + 1) * row_bytes];
+        // SAFETY: Caller verified AVX2+FMA support.
+        *dst = unsafe { dot_q6_k_q8_row_avx2(row, y_blocks) };
+    }
 }
 
 /// Computes `Q4_K × Q8` integer dot product when AVX2+FMA is available.

@@ -19,7 +19,7 @@ use crate::kernels::bitnet::{
 use crate::kernels::q4_k::{dequantize_q4_k_block, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
 use crate::kernels::q6_k::{dequantize_q6_k_block, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 use crate::kernels::q8_0::{dequantize_q8_0_block, f16_to_f32, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
-use crate::kernels::q8_act::{dot_q4_k_q8_row, dot_q6_k_q8_row, quantize_activations, Q8ActBlock};
+use crate::kernels::q8_act::{matmul_q4_k_q8_rows, matmul_q6_k_q8_rows, quantize_activations, Q8ActBlock};
 use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::runtime::pool::ThreadPool;
 use crate::tokenizer::Tokenizer;
@@ -42,11 +42,23 @@ struct LayerWeights {
     attn_v: TensorView,
     attn_v_bias: Option<Vec<f32>>,
     attn_output: TensorView,
-    ffn_gate: TensorView,
-    ffn_up: TensorView,
-    ffn_down: TensorView,
+    ffn_gate: Option<TensorView>,
+    ffn_up: Option<TensorView>,
+    ffn_down: Option<TensorView>,
+    moe: Option<MoeWeights>,
+    attn_q_norm: Option<Vec<f32>>,
+    attn_k_norm: Option<Vec<f32>>,
     attn_sub_norm: Option<Vec<f32>>,
     ffn_sub_norm: Option<Vec<f32>>,
+}
+
+struct MoeWeights {
+    n_experts: usize,
+    top_k: usize,
+    router: Vec<f32>,
+    gate_exps: TensorView,
+    up_exps: TensorView,
+    down_exps: TensorView,
 }
 
 pub struct LlamaModel {
@@ -241,39 +253,41 @@ fn read_f32_range(mmap: &Mmap, range: Range<usize>) -> Vec<f32> {
     out
 }
 
+type MatmulQ8ActRowsFn = fn(&[u8], &[Q8ActBlock], &[f32], &mut [f32], usize, usize);
+
 fn matmul_quant_q8_act(
     data: &[u8],
     x: &[f32],
     out: &mut [f32],
     row_bytes: usize,
     n_threads: usize,
-    dot_row: fn(&[u8], &[Q8ActBlock], &[f32]) -> f32,
+    matmul_rows: MatmulQ8ActRowsFn,
 ) {
     let mut y = Vec::new();
     quantize_activations(x, &mut y);
     let rows = out.len();
-    if rows < 256 || n_threads <= 1 {
-        for (i, dst) in out.iter_mut().enumerate() {
-            let row = &data[i * row_bytes..(i + 1) * row_bytes];
-            *dst = dot_row(row, &y, x);
-        }
+    if rows < 64 || n_threads <= 1 {
+        matmul_rows(data, &y, x, out, 0, row_bytes);
         return;
     }
 
     let y_ref = &y;
-    let workers = n_threads.min(rows);
-    let chunk = rows.div_ceil(workers);
-    std::thread::scope(|s| {
-        for (t, out_slice) in out.chunks_mut(chunk).enumerate() {
-            let start_row = t * chunk;
-            s.spawn(move || {
-                for (local, dst) in out_slice.iter_mut().enumerate() {
-                    let r = start_row + local;
-                    let row = &data[r * row_bytes..(r + 1) * row_bytes];
-                    *dst = dot_row(row, y_ref, x);
-                }
-            });
+    let chunk = rows.div_ceil(n_threads);
+    let out_addr = out.as_mut_ptr() as usize;
+    let pool = par::global_par_pool();
+    let workers = n_threads.min(rows.div_ceil(chunk));
+    pool.parallel_for(workers, &|tid| {
+        let r_start = tid * chunk;
+        let r_end = (r_start + chunk).min(rows);
+        if r_start >= r_end {
+            return;
         }
+        // SAFETY: each worker writes strictly disjoint indices [r_start..r_end) of `out`,
+        // and `parallel_for` blocks until every worker completes.
+        let slice = unsafe {
+            std::slice::from_raw_parts_mut((out_addr as *mut f32).add(r_start), r_end - r_start)
+        };
+        matmul_rows(data, y_ref, x, slice, r_start, row_bytes);
     });
 }
 
@@ -411,23 +425,89 @@ impl LlamaModel {
                     f_len,
                     &format!("blk.{l}.attn_output.weight"),
                 )?,
-                ffn_gate: resolve_quant_tensor(
+                ffn_gate: if tensor_map.contains_key(&format!("blk.{l}.ffn_gate.weight")) {
+                    Some(resolve_quant_tensor(
+                        &tensor_map,
+                        d_off,
+                        f_len,
+                        &format!("blk.{l}.ffn_gate.weight"),
+                    )?)
+                } else {
+                    None
+                },
+                ffn_up: if tensor_map.contains_key(&format!("blk.{l}.ffn_up.weight")) {
+                    Some(resolve_quant_tensor(
+                        &tensor_map,
+                        d_off,
+                        f_len,
+                        &format!("blk.{l}.ffn_up.weight"),
+                    )?)
+                } else {
+                    None
+                },
+                ffn_down: if tensor_map.contains_key(&format!("blk.{l}.ffn_down.weight")) {
+                    Some(resolve_quant_tensor(
+                        &tensor_map,
+                        d_off,
+                        f_len,
+                        &format!("blk.{l}.ffn_down.weight"),
+                    )?)
+                } else {
+                    None
+                },
+                moe: if tensor_map.contains_key(&format!("blk.{l}.ffn_gate_exps.weight")) {
+                    let inp_name = format!("blk.{l}.ffn_gate_inp.weight");
+                    let inp_info = tensor_map
+                        .get(&inp_name)
+                        .ok_or_else(|| EngineError::TensorNotFound(inp_name.clone()))?;
+                    let n_experts = usize::try_from(*inp_info.dims.get(1).ok_or_else(|| {
+                        EngineError::ShapeMismatch {
+                            name: inp_name.clone(),
+                            detail: "missing expert dimension".into(),
+                        }
+                    })?)
+                    .map_err(|_| EngineError::Overflow("n_experts"))?;
+                    let top_k = 8usize.min(n_experts);
+                    let router_range = resolve_f32_range(&tensor_map, d_off, f_len, &inp_name)?;
+                    Some(MoeWeights {
+                        n_experts,
+                        top_k,
+                        router: read_f32_range(&mmap, router_range),
+                        gate_exps: resolve_quant_tensor(
+                            &tensor_map,
+                            d_off,
+                            f_len,
+                            &format!("blk.{l}.ffn_gate_exps.weight"),
+                        )?,
+                        up_exps: resolve_quant_tensor(
+                            &tensor_map,
+                            d_off,
+                            f_len,
+                            &format!("blk.{l}.ffn_up_exps.weight"),
+                        )?,
+                        down_exps: resolve_quant_tensor(
+                            &tensor_map,
+                            d_off,
+                            f_len,
+                            &format!("blk.{l}.ffn_down_exps.weight"),
+                        )?,
+                    })
+                } else {
+                    None
+                },
+                attn_q_norm: load_optional_f32(
                     &tensor_map,
+                    &mmap,
                     d_off,
                     f_len,
-                    &format!("blk.{l}.ffn_gate.weight"),
+                    &format!("blk.{l}.attn_q_norm.weight"),
                 )?,
-                ffn_up: resolve_quant_tensor(
+                attn_k_norm: load_optional_f32(
                     &tensor_map,
+                    &mmap,
                     d_off,
                     f_len,
-                    &format!("blk.{l}.ffn_up.weight"),
-                )?,
-                ffn_down: resolve_quant_tensor(
-                    &tensor_map,
-                    d_off,
-                    f_len,
-                    &format!("blk.{l}.ffn_down.weight"),
+                    &format!("blk.{l}.attn_k_norm.weight"),
                 )?,
                 attn_sub_norm: tensor_map
                     .contains_key(&format!("blk.{l}.attn_sub_norm.weight"))
@@ -467,9 +547,9 @@ impl LlamaModel {
             summary.eos_token_id,
         );
 
-        let is_bitnet = summary.architecture.to_ascii_lowercase().contains("bitnet");
-        let use_neox_rope =
-            summary.architecture.to_ascii_lowercase().contains("qwen2") || is_bitnet;
+        let arch_lc = summary.architecture.to_ascii_lowercase();
+        let is_bitnet = arch_lc.contains("bitnet");
+        let use_neox_rope = arch_lc.contains("qwen2") || is_bitnet || arch_lc.contains("olmoe");
         Ok(Self {
             mmap,
             pool,
@@ -585,12 +665,12 @@ impl LlamaModel {
             GgmlType::Q4K => {
                 let row_bytes = (x.len() / Q4_K_BLOCK_ELEMS) * Q4_K_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
-                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, dot_q4_k_q8_row);
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, matmul_q4_k_q8_rows);
             }
             GgmlType::Q6K => {
                 let row_bytes = (x.len() / Q6_K_BLOCK_ELEMS) * Q6_K_BLOCK_BYTES;
                 let data = &self.mmap[view.range.clone()];
-                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, dot_q6_k_q8_row);
+                matmul_quant_q8_act(data, x, out, row_bytes, self.n_threads, matmul_q6_k_q8_rows);
             }
             GgmlType::Tq2_0 => {
                 let row_bytes = (x.len() / TQ2_0_BLOCK_ELEMS) * TQ2_0_BLOCK_BYTES;
@@ -685,6 +765,15 @@ impl InferenceSession<'_> {
                 }
             }
 
+            if let Some(ref q_norm) = lw.attn_q_norm {
+                let norm_in = self.q.clone();
+                rmsnorm(&mut self.q, &norm_in, q_norm, m.rms_eps);
+            }
+            if let Some(ref k_norm) = lw.attn_k_norm {
+                let norm_in = self.k_cur.clone();
+                rmsnorm(&mut self.k_cur, &norm_in, k_norm, m.rms_eps);
+            }
+
             let rope_fn = if m.use_neox_rope {
                 apply_rope_neox
             } else {
@@ -747,26 +836,76 @@ impl InferenceSession<'_> {
             }
 
             rmsnorm(&mut self.xb, &self.x, &lw.ffn_norm, m.rms_eps);
-            m.matmul(&lw.ffn_gate, &self.xb, &mut self.hb);
-            m.matmul(&lw.ffn_up, &self.xb, &mut self.hb2);
-            if m.is_bitnet {
-                for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
-                    let r = g.max(0.0);
-                    *g = (r * r) * u;
+            if let Some(ref moe) = lw.moe {
+                let mut router_logits = vec![0.0f32; moe.n_experts];
+                for (e, dst) in router_logits.iter_mut().enumerate() {
+                    let row = &moe.router[e * m.dim..(e + 1) * m.dim];
+                    *dst = row.iter().zip(self.xb.iter()).map(|(a, b)| a * b).sum();
                 }
-            } else {
-                for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
-                    *g = silu(*g) * u;
-                }
-            }
-            if let Some(ref sub_norm) = lw.ffn_sub_norm {
-                let norm_in = self.hb.clone();
-                rmsnorm(&mut self.hb, &norm_in, sub_norm, m.rms_eps);
-            }
+                softmax_in_place(&mut router_logits);
+                let mut order: Vec<usize> = (0..moe.n_experts).collect();
+                order.sort_by(|&a, &b| router_logits[b].total_cmp(&router_logits[a]));
+                order.truncate(moe.top_k);
 
-            m.matmul(&lw.ffn_down, &self.hb, &mut self.xb);
-            for (dst, &delta) in self.x.iter_mut().zip(self.xb.iter()) {
-                *dst += delta;
+                self.xb2.fill(0.0);
+                let gate_bytes = moe.gate_exps.range.len() / moe.n_experts;
+                let up_bytes = moe.up_exps.range.len() / moe.n_experts;
+                let down_bytes = moe.down_exps.range.len() / moe.n_experts;
+                let mut expert_out = vec![0.0f32; m.dim];
+                for &exp_idx in &order {
+                    let w = router_logits[exp_idx];
+                    let g_start = moe.gate_exps.range.start + exp_idx * gate_bytes;
+                    let u_start = moe.up_exps.range.start + exp_idx * up_bytes;
+                    let d_start = moe.down_exps.range.start + exp_idx * down_bytes;
+                    let g_view = TensorView {
+                        range: g_start..g_start + gate_bytes,
+                        kind: moe.gate_exps.kind,
+                    };
+                    let u_view = TensorView {
+                        range: u_start..u_start + up_bytes,
+                        kind: moe.up_exps.kind,
+                    };
+                    let d_view = TensorView {
+                        range: d_start..d_start + down_bytes,
+                        kind: moe.down_exps.kind,
+                    };
+                    m.matmul(&g_view, &self.xb, &mut self.hb);
+                    m.matmul(&u_view, &self.xb, &mut self.hb2);
+                    for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                        *g = silu(*g) * u;
+                    }
+                    m.matmul(&d_view, &self.hb, &mut expert_out);
+                    for (dst, &val) in self.xb2.iter_mut().zip(expert_out.iter()) {
+                        *dst = w.mul_add(val, *dst);
+                    }
+                }
+                for (dst, &delta) in self.x.iter_mut().zip(self.xb2.iter()) {
+                    *dst += delta;
+                }
+            } else if let (Some(ref ffn_gate), Some(ref ffn_up), Some(ref ffn_down)) =
+                (&lw.ffn_gate, &lw.ffn_up, &lw.ffn_down)
+            {
+                m.matmul(ffn_gate, &self.xb, &mut self.hb);
+                m.matmul(ffn_up, &self.xb, &mut self.hb2);
+                if m.is_bitnet {
+                    for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                        let r = g.max(0.0);
+                        *g = (r * r) * u;
+                    }
+                } else {
+                    for (g, &u) in self.hb.iter_mut().zip(self.hb2.iter()) {
+                        *g = silu(*g) * u;
+                    }
+                }
+                if let Some(ref sub_norm) = lw.ffn_sub_norm {
+                    let norm_in = self.hb.clone();
+                    rmsnorm(&mut self.hb, &norm_in, sub_norm, m.rms_eps);
+                }
+
+                m.matmul(ffn_down, &self.hb, &mut self.xb);
+                for (dst, &delta) in self.x.iter_mut().zip(self.xb.iter()) {
+                    *dst += delta;
+                }
             }
         }
 
