@@ -261,6 +261,21 @@ pub fn cmd_tool(call: &str) -> Result<()> {
     }
 }
 
+pub fn cmd_verify_rust(target: &str) -> Result<()> {
+    let source = if Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::rust_verify::extract_rust_block(&source).unwrap_or(source);
+    let res = crate::rust_loop::verify_rust_snippet(&code, 15);
+    println!("{}", axion_core::rust_verify::format_compiler_feedback(&res));
+    if !res.is_clean() {
+        bail!("rust verification failed");
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_run(
     target: &str,
@@ -485,6 +500,60 @@ pub fn cmd_run(
                 false,
             )?;
             (g1 + g2, e1 + e2, stop)
+        } else if let Some(rust_code) = axion_core::rust_verify::extract_rust_block(draft_trimmed) {
+            let res1 = crate::rust_loop::verify_rust_snippet(&rust_code, 15);
+            if res1.is_clean() {
+                writeln!(out, "[rust-verify: PASS]")?;
+                writeln!(out, "{draft_trimmed}")?;
+                out.flush()?;
+                (g1, e1, s1)
+            } else {
+                let feedback = axion_core::rust_verify::format_compiler_feedback(&res1);
+                writeln!(out, "{feedback}")?;
+                writeln!(
+                    out,
+                    "[verify: running pass 2 to repair Rust snippet ({g1} tok draft in {:.2}s)...]",
+                    e1.as_secs_f64()
+                )?;
+                out.flush()?;
+                let verify_user = format!(
+                    "{}\n\n{feedback}",
+                    build_verify_prompt(prompt, draft_trimmed)
+                );
+                let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+                session.reset();
+                cached_ids.clear();
+                let mut repair_bytes = Vec::new();
+                let (g2, e2, stop) = {
+                    let mut repair_stream = Utf8StreamWriter::new(&mut repair_bytes);
+                    generate(
+                        &model,
+                        &mut session,
+                        &mut repair_stream,
+                        &verify_input,
+                        max_tokens,
+                        sampler,
+                        &mut rng_state,
+                        &mut cached_ids,
+                        false,
+                    )?
+                };
+                let repair_text = String::from_utf8_lossy(&repair_bytes);
+                let repair_trimmed = repair_text.trim();
+                writeln!(out, "{repair_trimmed}")?;
+                if let Some(repaired_code) = axion_core::rust_verify::extract_rust_block(repair_trimmed) {
+                    let res2 = crate::rust_loop::verify_rust_snippet(&repaired_code, 15);
+                    if res2.is_clean() {
+                        writeln!(out, "[rust-verify: PASS]")?;
+                    } else {
+                        writeln!(out, "{}", axion_core::rust_verify::format_compiler_feedback(&res2))?;
+                    }
+                } else {
+                    writeln!(out, "[rust-verify: FAIL] No ```rust block found in pass 2 output.")?;
+                }
+                out.flush()?;
+                (g1 + g2, e1 + e2, stop)
+            }
         } else {
             writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
             out.flush()?;

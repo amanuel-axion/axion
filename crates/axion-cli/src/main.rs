@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod output;
+mod rust_loop;
 
 use std::path::PathBuf;
 
@@ -53,6 +54,10 @@ enum Commands {
     /// Run a deterministic Pillar 1–4 first-principles tool (try: `axion tool help`)
     Tool {
         call: String,
+    },
+    /// Statically audit and compile-check a Rust file or snippet
+    VerifyRust {
+        target: String,
     },
     /// Run a real `Q8_0`, `Q4_K`, or `Q6_K` GGUF model and stream the full answer
     Run {
@@ -120,6 +125,7 @@ fn main() -> Result<()> {
             system,
         } => commands::cmd_template(&arch, &prompt, &system),
         Commands::Tool { call } => commands::cmd_tool(&call),
+        Commands::VerifyRust { target } => commands::cmd_verify_rust(&target),
         Commands::Run {
             path,
             prompt,
