@@ -530,6 +530,122 @@ pub fn dedup_items(items: &[i32]) -> Vec<i32> {
     out
 }",
     },
+    RustPattern {
+        id: "result_combinators",
+        title: "Result/Option chaining with map, and_then, and ok_or (zero unwrap)",
+        layer: RustLayer::Idiomatic,
+        keywords: &["combinator", "and_then", "ok_or", "map_err", "result chaining"],
+        code: r#"pub fn parse_positive_even(s: &str) -> Result<u64, &'static str> {
+    s.trim()
+        .parse::<u64>()
+        .map_err(|_| "not an integer")
+        .and_then(|n| {
+            if n > 0 && n.is_multiple_of(2) {
+                Ok(n)
+            } else {
+                Err("must be positive and even")
+            }
+        })
+}"#,
+    },
+    RustPattern {
+        id: "cow_zero_alloc",
+        title: "Cow<'a, str> returning borrowed input when no mutation is needed",
+        layer: RustLayer::Memory,
+        keywords: &["cow", "zero alloc", "borrowed", "to_owned", "normalize"],
+        code: r#"use std::borrow::Cow;
+
+pub fn strip_cr<'a>(input: &'a str) -> Cow<'a, str> {
+    if input.contains('\r') {
+        Cow::Owned(input.replace('\r', ""))
+    } else {
+        Cow::Borrowed(input)
+    }
+}"#,
+    },
+    RustPattern {
+        id: "rwlock_cache",
+        title: "Poison-safe read-heavy concurrent cache using RwLock<HashMap>",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["rwlock", "concurrent cache", "read lock", "write lock"],
+        code: r"use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+#[derive(Clone, Default)]
+pub struct SharedCache {
+    inner: Arc<RwLock<HashMap<String, String>>>,
+}
+
+impl SharedCache {
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.inner.read().ok()?.get(key).cloned()
+    }
+
+    pub fn insert(&self, key: String, val: String) -> bool {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(key, val);
+            return true;
+        }
+        false
+    }
+}",
+    },
+    RustPattern {
+        id: "endian_bytes",
+        title: "Bounds-safe little-endian u32/u64 decoding with from_le_bytes",
+        layer: RustLayer::Memory,
+        keywords: &["endian", "little endian", "from_le_bytes", "to_le_bytes", "wire format"],
+        code: r"pub fn read_u32_le(buf: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let slice = buf.get(offset..end)?;
+    let arr: [u8; 4] = slice.try_into().ok()?;
+    Some(u32::from_le_bytes(arr))
+}",
+    },
+    RustPattern {
+        id: "bounded_deque",
+        title: "Fixed-capacity sliding window queue with VecDeque",
+        layer: RustLayer::Algorithm,
+        keywords: &["vecdeque", "sliding window", "bounded queue", "deque"],
+        code: r"use std::collections::VecDeque;
+
+pub struct SlidingWindow<T> {
+    cap: usize,
+    items: VecDeque<T>,
+}
+
+impl<T> SlidingWindow<T> {
+    pub fn new(cap: usize) -> Self {
+        Self { cap, items: VecDeque::with_capacity(cap) }
+    }
+
+    pub fn push(&mut self, item: T) -> Option<T> {
+        if self.cap == 0 {
+            return None;
+        }
+        let evicted = if self.items.len() == self.cap {
+            self.items.pop_front()
+        } else {
+            None
+        };
+        self.items.push_back(item);
+        evicted
+    }
+}",
+    },
+    RustPattern {
+        id: "trait_object_dyn",
+        title: "Thread-safe dynamic dispatch plugin with Box<dyn Trait + Send + Sync>",
+        layer: RustLayer::Idiomatic,
+        keywords: &["dyn", "trait object", "plugin", "dynamic dispatch", "strategy"],
+        code: r"pub trait Transform: Send + Sync {
+    fn apply(&self, value: i64) -> i64;
+}
+
+pub fn run_pipeline(input: i64, stages: &[Box<dyn Transform>]) -> i64 {
+    stages.iter().fold(input, |acc, stage| stage.apply(acc))
+}",
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {
