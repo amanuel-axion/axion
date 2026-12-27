@@ -382,8 +382,29 @@ pub fn cmd_run(
         model.summary.name.as_deref(),
         model.summary.chat_template.as_deref(),
     );
+    let is_code_prompt = !raw && route_prompt(prompt).intent == axion_core::router::Intent::Code;
+    let rust_pats = if is_code_prompt {
+        axion_core::retrieve_rust_patterns(prompt, 2)
+    } else {
+        Vec::new()
+    };
     let sys_prompt = if raw {
         Cow::Borrowed(system)
+    } else if !rust_pats.is_empty() {
+        let ids: Vec<&str> = rust_pats.iter().map(|pat| pat.id).collect();
+        eprintln!(
+            "[rust-kb: injected {} pattern(s): {}]",
+            rust_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::format_rust_context(&rust_pats);
+        Cow::Owned(format!(
+            "{system}\nReturn only a single ```rust code block with no extra prose.\n\n{ctx}"
+        ))
+    } else if is_code_prompt && reasoning_mode == ReasoningMode::Verify {
+        Cow::Owned(format!(
+            "{system}\nReturn only a single ```rust code block with no extra prose."
+        ))
     } else {
         Cow::Owned(system_prompt_for(system, reasoning_mode))
     };
