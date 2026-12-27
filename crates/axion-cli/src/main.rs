@@ -50,6 +50,10 @@ enum Commands {
         #[arg(long, default_value = "You are a helpful, concise assistant.")]
         system: String,
     },
+    /// Run a deterministic Pillar 1–4 first-principles tool (try: `axion tool help`)
+    Tool {
+        call: String,
+    },
     /// Run a real `Q8_0`, `Q4_K`, or `Q6_K` GGUF model and stream the full answer
     Run {
         path: String,
@@ -115,6 +119,7 @@ fn main() -> Result<()> {
             prompt,
             system,
         } => commands::cmd_template(&arch, &prompt, &system),
+        Commands::Tool { call } => commands::cmd_tool(&call),
         Commands::Run {
             path,
             prompt,

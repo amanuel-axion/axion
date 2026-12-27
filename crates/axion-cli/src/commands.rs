@@ -251,6 +251,16 @@ fn fit_history_prompt(
     }
 }
 
+pub fn cmd_tool(call: &str) -> Result<()> {
+    match axion_core::dispatch_tool(call) {
+        Ok(out) => {
+            println!("{out}");
+            Ok(())
+        }
+        Err(err) => anyhow::bail!("{err}"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_run(
     target: &str,
@@ -448,6 +458,33 @@ pub fn cmd_run(
                 )?;
                 (g1 + g2, e1 + e2, stop)
             }
+        } else if let Some(call) = axion_core::extract_tool_call(draft_trimmed) {
+            let tool_out = match axion_core::dispatch_tool(call) {
+                Ok(res) => res,
+                Err(err) => format!("[tool-error] {err}"),
+            };
+            writeln!(out, "[tool: {call}] -> {tool_out}")?;
+            out.flush()?;
+            let verify_user = format!(
+                "{}\n\nVERIFIED TOOL OUTPUT: {tool_out}\nUse this exact verified output to write the final answer.",
+                build_verify_prompt(prompt, draft_trimmed)
+            );
+            let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+            session.reset();
+            cached_ids.clear();
+            let mut stream = Utf8StreamWriter::new(&mut out);
+            let (g2, e2, stop) = generate(
+                &model,
+                &mut session,
+                &mut stream,
+                &verify_input,
+                max_tokens,
+                sampler,
+                &mut rng_state,
+                &mut cached_ids,
+                false,
+            )?;
+            (g1 + g2, e1 + e2, stop)
         } else {
             writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
             out.flush()?;
