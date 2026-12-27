@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod output;
+mod c_loop;
 mod rust_loop;
 
 use std::path::PathBuf;
@@ -61,6 +62,10 @@ enum Commands {
         /// Run Miri (`cargo +nightly miri test`) on a Cargo.toml manifest
         #[arg(long)]
         miri: bool,
+    },
+    /// Statically audit, compile (C17 -Werror), and ASan+UBSan-run a C file or snippet
+    VerifyC {
+        target: String,
     },
     /// Export curated KB patterns and verified traces as chat-format SFT JSONL
     ExportSft {
@@ -138,6 +143,7 @@ fn main() -> Result<()> {
         } => commands::cmd_template(&arch, &prompt, &system),
         Commands::Tool { call } => commands::cmd_tool(&call),
         Commands::VerifyRust { target, miri } => commands::cmd_verify_rust(&target, miri),
+        Commands::VerifyC { target } => commands::cmd_verify_c(&target),
         Commands::ExportSft { out, traces } => commands::cmd_export_sft(&out, traces.as_deref()),
         Commands::Run {
             path,

@@ -118,3 +118,6 @@ pub use rust_kb::{format_rust_context, retrieve_rust_patterns, RustLayer, RustPa
 pub use knowledge_kb::{augment_messages_with_kb, format_knowledge_context, retrieve_knowledge_cards, KnowledgeCard, KNOWLEDGE_CARDS};
 
 pub use trace::{append_trace, default_trace_path, format_trace_jsonl, json_escape, VerifiedTrace};
+
+pub mod c_verify;
+pub use c_verify::{extract_c_block, format_c_feedback, static_c_audit, CCheckResult};

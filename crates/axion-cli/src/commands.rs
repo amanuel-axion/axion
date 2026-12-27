@@ -900,3 +900,19 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
     );
     Ok(())
 }
+
+/// Statically audit, compile (`gcc -std=c17 -Werror`), and ASan+UBSan-run a C file or snippet.
+pub fn cmd_verify_c(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::c_verify::extract_c_block(&source).unwrap_or(source);
+    let res = crate::c_loop::verify_c_snippet(&code, 15);
+    println!("{}", axion_core::c_verify::format_c_feedback(&res));
+    if !res.is_clean() {
+        bail!("C verification failed");
+    }
+    Ok(())
+}
