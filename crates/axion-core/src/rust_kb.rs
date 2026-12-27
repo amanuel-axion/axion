@@ -512,6 +512,24 @@ impl Iterator for Fibonacci {
     sorted
 }",
     },
+    RustPattern {
+        id: "dedup_hashset",
+        title: "Order-preserving deduplication using HashSet::insert (for &item in items)",
+        layer: RustLayer::Algorithm,
+        keywords: &["dedup", "duplicate", "duplicates", "unique", "hashset", "preserve order"],
+        code: r"use std::collections::HashSet;
+
+pub fn dedup_items(items: &[i32]) -> Vec<i32> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &item in items {
+        if seen.insert(item) {
+            out.push(item);
+        }
+    }
+    out
+}",
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {

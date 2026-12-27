@@ -575,10 +575,10 @@ pub fn cmd_run(
                 )?;
                 out.flush()?;
                 let verify_user = format!(
-                    "{}\n\n{feedback}",
-                    build_verify_prompt(prompt, draft_trimmed)
+                    "Task: {prompt}\n\nFailing draft:\n{draft_trimmed}\n\n{feedback}\nKeep the exact function name and signature. Output ONLY one ```rust code block."
                 );
-                let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+                let repair_sys = "You are a senior Rust compiler-repair assistant. Apply the compiler help hint exactly. Output only valid, panic-free Rust code in a single ```rust block.";
+                let verify_input = tpl.format_single_turn(repair_sys, &verify_user);
                 session.reset();
                 cached_ids.clear();
                 let mut repair_bytes = Vec::new();
@@ -589,7 +589,7 @@ pub fn cmd_run(
                         &mut session,
                         &mut repair_stream,
                         &verify_input,
-                        max_tokens,
+                        max_tokens.min(220),
                         sampler,
                         &mut rng_state,
                         &mut cached_ids,
