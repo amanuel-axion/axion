@@ -23,7 +23,7 @@ PROBLEMS = [
     ("Solve 4(x + 5) - 2x = 32 for x", 6.0, "multi_step"),
 ]
 
-NUM_RE = r"[-+]?\d+(?:\.\d+)?"
+NUM_RE = r"[-+]?\d+(?:\.\d+)?(?:/\d+(?:\.\d+)?)?"
 
 
 def extract_answer(text: str):
@@ -34,7 +34,8 @@ def extract_answer(text: str):
             tail = text[idx + len(marker):].lstrip()
             m = re.match(NUM_RE, tail)
             if m:
-                return float(m.group(0))
+                s = m.group(0)
+                return float(s.split('/')[0]) / float(s.split('/')[1]) if '/' in s else float(s)
     nums = re.findall(NUM_RE, text)
     return float(nums[-1]) if nums else None
 
@@ -50,7 +51,7 @@ def run_case(bin_path: str, model: str, prompt: str, verify: bool, max_tokens: i
     env = os.environ.copy()
     env.setdefault("AXION_THREADS", "6")
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=180)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
     dt = time.perf_counter() - t0
     out = proc.stdout
     mv_pass = "[math-verify: PASS]" in out

@@ -782,21 +782,81 @@ fn detect_single_variable(lhs: &str, rhs: &str) -> Option<String> {
 /// Extract the most likely final numeric answer from a model draft.
 #[must_use]
 pub fn extract_final_number(text: &str) -> Option<f64> {
-    let lower = text.to_ascii_lowercase();
-    for marker in ["final answer:", "answer:", "result:", "="] {
-        if let Some(idx) = lower.rfind(marker) {
-            let tail = text.get(idx + marker.len()..)?;
-            if let Some(n) = parse_first_number(tail) {
-                return Some(n);
+    extract_candidate_for_var(text, None)
+}
+
+fn extract_candidate_for_var(text: &str, var: Option<&str>) -> Option<f64> {
+    let search_regions: Vec<&str> = text
+        .rfind("</think>")
+        .and_then(|idx| text.get(idx + "</think>".len()..))
+        .map_or_else(|| vec![text], |after| vec![after, text]);
+
+    for region in search_regions {
+        let lower = region.to_ascii_lowercase();
+        for marker in [
+            "verified final answer:",
+            "final answer:",
+            "the answer is",
+            "answer:",
+            "result:",
+        ] {
+            if let Some(idx) = lower.rfind(marker) {
+                if let Some(tail) = region.get(idx + marker.len()..) {
+                    if let Some(n) = parse_leading_number_or_fraction(tail) {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        if let Some(v) = var {
+            let v_low = v.to_ascii_lowercase();
+            let bytes = lower.as_bytes();
+            let mut pos = lower.len();
+            while let Some(rel) = lower.get(..pos).and_then(|s| s.rfind(&v_low)) {
+                let left_ok = rel == 0
+                    || !bytes
+                        .get(rel - 1)
+                        .is_some_and(u8::is_ascii_alphanumeric);
+                let after_var = rel + v_low.len();
+                let right_ok = !bytes
+                    .get(after_var)
+                    .is_some_and(u8::is_ascii_alphanumeric);
+                if left_ok && right_ok {
+                    if let Some(rest) = region.get(after_var..) {
+                        let rest_t = rest.trim_start();
+                        if let Some(after_eq) = rest_t.strip_prefix('=') {
+                            if let Some(n) = parse_leading_number_or_fraction(after_eq) {
+                                return Some(n);
+                            }
+                        }
+                    }
+                }
+                if rel == 0 {
+                    break;
+                }
+                pos = rel;
             }
         }
     }
     None
 }
 
-fn parse_first_number(s: &str) -> Option<f64> {
-    let trimmed = s.trim_start();
-    let bytes = trimmed.as_bytes();
+fn parse_leading_number_or_fraction(s: &str) -> Option<f64> {
+    let cleaned = s.trim_start().trim_start_matches(['*', '`', '$', ' ']);
+    let (num, rest) = parse_one_number(cleaned)?;
+    let rest_t = rest.trim_start();
+    if let Some(after_slash) = rest_t.strip_prefix('/') {
+        if let Some((den, _)) = parse_one_number(after_slash.trim_start()) {
+            if den.abs() > 1e-12 {
+                return Some(num / den);
+            }
+        }
+    }
+    Some(num)
+}
+
+fn parse_one_number(s: &str) -> Option<(f64, &str)> {
+    let bytes = s.as_bytes();
     let mut i = 0usize;
     if matches!(bytes.get(i), Some(b'-' | b'+')) {
         i += 1;
@@ -812,7 +872,9 @@ fn parse_first_number(s: &str) -> Option<f64> {
     if i == digit_start {
         return None;
     }
-    trimmed.get(..i)?.parse::<f64>().ok()
+    let val = s.get(..i)?.parse::<f64>().ok()?;
+    let rest = s.get(i..).unwrap_or("");
+    Some((val, rest))
 }
 
 fn format_clean_num(val: f64) -> String {
@@ -896,12 +958,15 @@ pub fn solve_prompt_linear(prompt: &str) -> Option<(String, String)> {
 #[must_use]
 pub fn verify_prompt_draft(prompt: &str, draft: &str) -> Option<String> {
     let (eq, var) = extract_simple_equation(prompt)?;
-    let candidate = extract_final_number(draft)?;
+    let candidate = extract_candidate_for_var(draft, Some(&var))?;
     let check = verify_equation(&eq, &var, candidate, 1e-6).ok()?;
     let status = if check.holds { "PASS" } else { "FAIL" };
     Some(format!(
-        "[math-verify: {status}] {eq} at {var} = {candidate} -> lhs={}, rhs={}, diff={}",
-        check.lhs, check.rhs, check.diff
+        "[math-verify: {status}] {eq} at {var} = {} -> lhs={}, rhs={}, diff={}",
+        format_clean_num(candidate),
+        format_clean_num(check.lhs),
+        format_clean_num(check.rhs),
+        format_clean_num(check.diff),
     ))
 }
 
@@ -993,5 +1058,14 @@ mod tests {
         assert!(solve_linear_equation("x^2 - 9 = 0", "x").is_err());
         let p_solved = solve_prompt_linear("Solve 9x + 5 = 4x - 20 for x");
         assert!(p_solved.as_ref().is_some_and(|(v, r)| v.contains("EXACT") && r == "-5"));
+
+        let tricky = verify_prompt_draft(
+            "Solve 3x + 7 = 22 for x",
+            "So x = 5. Let's check: 3(5) + 7 = 22, 15 + 7 = 22.",
+        );
+        assert!(tricky.as_deref().is_some_and(|s| s.contains("PASS") && s.contains("x = 5")));
+
+        let frac = verify_prompt_draft("Solve 2x + 5 = 12 for x", "Final answer: 7/2");
+        assert!(frac.as_deref().is_some_and(|s| s.contains("PASS") && s.contains("3.5")));
     }
 }
