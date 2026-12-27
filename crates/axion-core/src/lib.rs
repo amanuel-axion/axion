@@ -121,3 +121,6 @@ pub use trace::{append_trace, default_trace_path, format_trace_jsonl, json_escap
 
 pub mod c_verify;
 pub use c_verify::{extract_c_block, format_c_feedback, static_c_audit, CCheckResult};
+
+pub mod c_kb;
+pub use c_kb::{format_c_context, retrieve_c_patterns, CLayer, CPattern, C_PATTERNS};
