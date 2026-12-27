@@ -1039,6 +1039,37 @@ pub fn validate_positive(n: i64) -> Result<i64, &'static str> {
     Ok(n)
 }"#,
     },
+    RustPattern {
+        id: "unsafe_maybe_uninit_array",
+        title: "Safe MaybeUninit array initialization without UB",
+        layer: RustLayer::Memory,
+        keywords: &["maybeuninit", "miri", "uninit", "aliasing", "unsafe", "assume_init", "array"],
+        code: r"use std::mem::MaybeUninit;
+
+pub fn build_squares<const N: usize>() -> [usize; N] {
+    let mut buf: [MaybeUninit<usize>; N] = [const { MaybeUninit::uninit() }; N];
+    for (i, slot) in buf.iter_mut().enumerate() {
+        slot.write(i.saturating_mul(i));
+    }
+    // SAFETY: Every element in `0..N` was explicitly initialized via `slot.write(...)`.
+    unsafe { buf.map(|slot| slot.assume_init()) }
+}",
+    },
+    RustPattern {
+        id: "proc_macro_minimal_std",
+        title: "Zero-dependency standalone proc-macro using std proc_macro",
+        layer: RustLayer::Production,
+        keywords: &["proc_macro", "procmacro", "derive", "tokenstream", "attribute", "macro"],
+        code: r"extern crate proc_macro;
+use proc_macro::TokenStream;
+
+/// Minimal zero-dependency function-like proc-macro identity pass-through.
+/// Compile with `rustc --crate-type proc-macro` or `[lib] proc-macro = true`.
+#[proc_macro]
+pub fn passthrough(input: TokenStream) -> TokenStream {
+    input
+}",
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {

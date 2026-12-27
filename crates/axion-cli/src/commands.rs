@@ -262,18 +262,18 @@ pub fn cmd_tool(call: &str) -> Result<()> {
     }
 }
 
-pub fn cmd_verify_rust(target: &str) -> Result<()> {
+pub fn cmd_verify_rust(target: &str, miri: bool) -> Result<()> {
     let source = if Path::new(target).exists() {
         std::fs::read_to_string(target)?
     } else {
         target.to_string()
     };
-    let res = if std::path::Path::new(target)
-        .file_name()
-        .is_some_and(|n| n == "Cargo.toml")
-        && std::path::Path::new(target).exists()
-    {
-        crate::rust_loop::verify_rust_workspace(std::path::Path::new(target), 120)
+    let target_path = std::path::Path::new(target);
+    let is_manifest = target_path.file_name().is_some_and(|n| n == "Cargo.toml") && target_path.exists();
+    let res = if miri && is_manifest {
+        crate::rust_loop::verify_rust_miri(target_path, 180)
+    } else if is_manifest {
+        crate::rust_loop::verify_rust_workspace(target_path, 120)
     } else {
         let code = axion_core::rust_verify::extract_rust_block(&source).unwrap_or(source);
         crate::rust_loop::verify_rust_snippet(&code, 15)

@@ -58,6 +58,9 @@ enum Commands {
     /// Statically audit and compile-check a Rust file or snippet
     VerifyRust {
         target: String,
+        /// Run Miri (`cargo +nightly miri test`) on a Cargo.toml manifest
+        #[arg(long)]
+        miri: bool,
     },
     /// Export curated KB patterns and verified traces as chat-format SFT JSONL
     ExportSft {
@@ -134,7 +137,7 @@ fn main() -> Result<()> {
             system,
         } => commands::cmd_template(&arch, &prompt, &system),
         Commands::Tool { call } => commands::cmd_tool(&call),
-        Commands::VerifyRust { target } => commands::cmd_verify_rust(&target),
+        Commands::VerifyRust { target, miri } => commands::cmd_verify_rust(&target, miri),
         Commands::ExportSft { out, traces } => commands::cmd_export_sft(&out, traces.as_deref()),
         Commands::Run {
             path,

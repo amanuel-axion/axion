@@ -209,6 +209,34 @@ pub fn verify_rust_workspace(manifest_path: &std::path::Path, timeout_secs: u64)
     }
 }
 
+/// Runs Miri (`cargo +nightly miri test`) on a workspace manifest if installed.
+pub fn verify_rust_miri(manifest_path: &std::path::Path, timeout_secs: u64) -> RustCheckResult {
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let mut cmd = Command::new("cargo");
+    cmd.arg("+nightly")
+        .arg("miri")
+        .arg("test")
+        .arg("--manifest-path")
+        .arg(manifest_path);
+
+    match run_with_timeout(&mut cmd, timeout) {
+        Ok((passed, stderr)) => RustCheckResult {
+            passed,
+            ran_tests: passed,
+            static_issues: Vec::new(),
+            compiler_stderr: stderr,
+        },
+        Err(err_msg) => RustCheckResult {
+            passed: false,
+            ran_tests: false,
+            static_issues: Vec::new(),
+            compiler_stderr: format!(
+                "{err_msg} (install Miri with: rustup +nightly component add miri)"
+            ),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

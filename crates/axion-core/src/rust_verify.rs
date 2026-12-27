@@ -122,6 +122,21 @@ pub fn static_rust_audit(code: &str) -> Vec<String> {
             "Possible `MutexGuard` held across `.await` in `async fn` (can deadlock or drop `Send`). Scope the lock before `.await`.".to_string(),
         );
     }
+    if code.contains("static mut ") {
+        issues.push(
+            "Found `static mut`: global mutable statics risk data races and aliasing UB (prefer `Atomic*`, `OnceLock`, or `Mutex`).".to_string(),
+        );
+    }
+    if code.contains("assume_init(") && !code.contains("SAFETY:") {
+        issues.push(
+            "Found `assume_init(` without a `// SAFETY:` invariant comment proving all bytes are initialized.".to_string(),
+        );
+    }
+    if code.contains("as *mut ") && code.contains("as_ptr()") && !code.contains("SAFETY:") {
+        issues.push(
+            "Found `as_ptr() as *mut`: mutating through a shared pointer violates Stacked Borrows/Tree Borrows aliasing unless proven with `// SAFETY:` (use `UnsafeCell` or `as_mut_ptr`).".to_string(),
+        );
+    }
     issues
 }
 
