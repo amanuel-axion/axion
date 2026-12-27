@@ -559,58 +559,122 @@ pub fn cmd_run(
             )?;
             (g1 + g2, e1 + e2, stop)
         } else if let Some(rust_code) = axion_core::rust_verify::extract_rust_block(draft_trimmed) {
+            const MAX_RUST_PASSES: usize = 4;
+            let trace_path = axion_core::trace::default_trace_path();
+            let model_label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
             let res1 = crate::rust_loop::verify_rust_snippet(&rust_code, 15);
             if res1.is_clean() {
                 writeln!(out, "[rust-verify: PASS]")?;
                 writeln!(out, "{draft_trimmed}")?;
+                let elapsed_ms = u64::try_from(e1.as_millis()).unwrap_or(u64::MAX);
+                let trace = axion_core::trace::VerifiedTrace {
+                    kind: "rust_verify",
+                    model: model_label,
+                    prompt,
+                    response: draft_trimmed,
+                    verdict: "[rust-verify: PASS]",
+                    elapsed_ms,
+                };
+                let _ = axion_core::trace::append_trace(&trace_path, &trace);
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let feedback = axion_core::rust_verify::format_compiler_feedback(&res1);
-                writeln!(out, "{feedback}")?;
-                writeln!(
-                    out,
-                    "[verify: running pass 2 to repair Rust snippet ({g1} tok draft in {:.2}s)...]",
-                    e1.as_secs_f64()
-                )?;
-                out.flush()?;
-                let verify_user = format!(
-                    "Task: {prompt}\n\nFailing draft:\n{draft_trimmed}\n\n{feedback}\nKeep the exact function name and signature. Output ONLY one ```rust code block."
-                );
                 let repair_sys = "You are a senior Rust compiler-repair assistant. Apply the compiler help hint exactly. Output only valid, panic-free Rust code in a single ```rust block.";
-                let verify_input = tpl.format_single_turn(repair_sys, &verify_user);
-                session.reset();
-                cached_ids.clear();
-                let mut repair_bytes = Vec::new();
-                let (g2, e2, stop) = {
-                    let mut repair_stream = Utf8StreamWriter::new(&mut repair_bytes);
-                    generate(
-                        &model,
-                        &mut session,
-                        &mut repair_stream,
-                        &verify_input,
-                        max_tokens.min(220),
-                        sampler,
-                        &mut rng_state,
-                        &mut cached_ids,
-                        false,
-                    )?
-                };
-                let repair_text = String::from_utf8_lossy(&repair_bytes);
-                let repair_trimmed = repair_text.trim();
-                writeln!(out, "{repair_trimmed}")?;
-                if let Some(repaired_code) = axion_core::rust_verify::extract_rust_block(repair_trimmed) {
-                    let res2 = crate::rust_loop::verify_rust_snippet(&repaired_code, 15);
-                    if res2.is_clean() {
-                        writeln!(out, "[rust-verify: PASS]")?;
-                    } else {
-                        writeln!(out, "{}", axion_core::rust_verify::format_compiler_feedback(&res2))?;
-                    }
-                } else {
-                    writeln!(out, "[rust-verify: FAIL] No ```rust block found in pass 2 output.")?;
-                }
+                let mut total_tok = g1;
+                let mut total_elapsed = e1;
+                let mut last_stop = s1;
+                let mut last_code = rust_code;
+                let mut last_draft = draft_trimmed.to_string();
+                let mut last_feedback = axion_core::rust_verify::format_compiler_feedback(&res1);
+                writeln!(out, "{last_feedback}")?;
                 out.flush()?;
-                (g1 + g2, e1 + e2, stop)
+
+                for pass in 2..=MAX_RUST_PASSES {
+                    writeln!(
+                        out,
+                        "[verify: running pass {pass}/{MAX_RUST_PASSES} to repair Rust snippet ({total_tok} tok so far in {:.2}s)...]",
+                        total_elapsed.as_secs_f64()
+                    )?;
+                    out.flush()?;
+                    let verify_user = format!(
+                        "Task: {prompt}\n\nFailing draft:\n{last_draft}\n\n{last_feedback}\nKeep the exact function name and signature. Output ONLY one ```rust code block."
+                    );
+                    let verify_input = tpl.format_single_turn(repair_sys, &verify_user);
+                    session.reset();
+                    cached_ids.clear();
+                    let mut repair_bytes = Vec::new();
+                    let (gp, ep, stop) = {
+                        let mut repair_stream = Utf8StreamWriter::new(&mut repair_bytes);
+                        generate(
+                            &model,
+                            &mut session,
+                            &mut repair_stream,
+                            &verify_input,
+                            max_tokens.min(220),
+                            sampler,
+                            &mut rng_state,
+                            &mut cached_ids,
+                            false,
+                        )?
+                    };
+                    total_tok += gp;
+                    total_elapsed += ep;
+                    last_stop = stop;
+                    let repair_text = String::from_utf8_lossy(&repair_bytes);
+                    let repair_trimmed = repair_text.trim();
+                    writeln!(out, "{repair_trimmed}")?;
+                    out.flush()?;
+
+                    if let Some(repaired_code) =
+                        axion_core::rust_verify::extract_rust_block(repair_trimmed)
+                    {
+                        let res = crate::rust_loop::verify_rust_snippet(&repaired_code, 15);
+                        if res.is_clean() {
+                            writeln!(out, "[rust-verify: PASS (pass {pass})]")?;
+                            let elapsed_ms =
+                                u64::try_from(total_elapsed.as_millis()).unwrap_or(u64::MAX);
+                            let trace = axion_core::trace::VerifiedTrace {
+                                kind: "rust_verify_repaired",
+                                model: model_label,
+                                prompt,
+                                response: repair_trimmed,
+                                verdict: "[rust-verify: PASS]",
+                                elapsed_ms,
+                            };
+                            let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                            out.flush()?;
+                            break;
+                        }
+                        let fb = axion_core::rust_verify::format_compiler_feedback(&res);
+                        writeln!(out, "{fb}")?;
+                        out.flush()?;
+                        if repaired_code.trim() == last_code.trim() {
+                            writeln!(
+                                out,
+                                "[rust-verify: FAIL] Model repeated identical failing code on pass {pass}; stopping retries."
+                            )?;
+                            out.flush()?;
+                            break;
+                        }
+                        last_code = repaired_code;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback = fb;
+                    } else {
+                        writeln!(
+                            out,
+                            "[rust-verify: FAIL] No ```rust block found in pass {pass} output."
+                        )?;
+                        out.flush()?;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback =
+                            "Your previous reply did not contain a ```rust code block. Output ONLY one valid ```rust code block."
+                                .to_string();
+                    }
+                }
+                (total_tok, total_elapsed, last_stop)
             }
         } else {
             writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
