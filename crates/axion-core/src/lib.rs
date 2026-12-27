@@ -1,3 +1,4 @@
+pub mod calculus_prob;
 pub mod catalog;
 pub mod hardware;
 pub mod linalg;
@@ -6,6 +7,11 @@ pub mod reasoning;
 pub mod router;
 pub mod template;
 
+pub use calculus_prob::{
+    bayes_update, cross_entropy_bits, entropy_bits, kl_divergence_bits, mean,
+    numerical_derivative, numerical_integral_simpson, rk4_step, rms_norm, softmax, std_dev,
+    variance, CalcProbError,
+};
 pub use catalog::{default_catalog, evaluate_fit, FitStatus, ModelSpec, ModelSupport, ModelTier};
 pub use hardware::HardwareProfile;
 pub use linalg::{cosine_similarity, dot, l2_distance, l2_norm, manhattan_distance, LinalgError, Matrix};
