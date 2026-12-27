@@ -12,6 +12,7 @@ pub mod router;
 pub mod systems;
 pub mod template;
 pub mod tools;
+pub mod trace;
 pub mod units;
 
 pub use arch::{
@@ -115,3 +116,5 @@ pub use rust_verify::{extract_rust_block, format_compiler_feedback, static_rust_
 pub use rust_kb::{format_rust_context, retrieve_rust_patterns, RustLayer, RustPattern, RUST_PATTERNS};
 
 pub use knowledge_kb::{format_knowledge_context, retrieve_knowledge_cards, KnowledgeCard, KNOWLEDGE_CARDS};
+
+pub use trace::{append_trace, default_trace_path, format_trace_jsonl, json_escape, VerifiedTrace};

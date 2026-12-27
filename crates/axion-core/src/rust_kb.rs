@@ -384,6 +384,123 @@ impl Drop for TempFileGuard {
     }
 }",
     },
+    RustPattern {
+        id: "lifetime_borrow",
+        title: "Explicit lifetime returning borrowed slice without allocation",
+        layer: RustLayer::Memory,
+        keywords: &["lifetime", "borrow", "reference", "slice", "first_word", "zero_copy"],
+        code: r"pub fn first_token<'a>(input: &'a str, sep: char) -> &'a str {
+    let trimmed = input.trim();
+    trimmed.split_once(sep).map_or(trimmed, |(head, _)| head)
+}",
+    },
+    RustPattern {
+        id: "mpsc_channel",
+        title: "Lock-free producer/consumer pipeline with std::sync::mpsc",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["mpsc", "channel", "producer", "consumer", "worker", "thread", "pipeline"],
+        code: r"use std::sync::mpsc;
+
+pub fn parallel_sum(chunks: Vec<Vec<i64>>) -> i64 {
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|s| {
+        for chunk in chunks {
+            let sender = tx.clone();
+            s.spawn(move || {
+                let partial: i64 = chunk.into_iter().sum();
+                let _ = sender.send(partial);
+            });
+        }
+        drop(tx);
+    });
+    rx.iter().sum()
+}",
+    },
+    RustPattern {
+        id: "bit_flags",
+        title: "Zero-cost bitmask flag operations (set, clear, toggle, test)",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["bit", "bitmask", "flags", "bitwise", "u32", "mask", "register"],
+        code: r"#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flags(u32);
+
+impl Flags {
+    pub const fn has(self, mask: u32) -> bool { (self.0 & mask) == mask }
+    pub const fn set(self, mask: u32) -> Self { Self(self.0 | mask) }
+    pub const fn clear(self, mask: u32) -> Self { Self(self.0 & !mask) }
+    pub const fn toggle(self, mask: u32) -> Self { Self(self.0 ^ mask) }
+}",
+    },
+    RustPattern {
+        id: "custom_iterator",
+        title: "Stateful struct implementing Iterator cleanly",
+        layer: RustLayer::Idiomatic,
+        keywords: &["iterator", "impl iterator", "next", "fib", "fibonacci", "sequence"],
+        code: r"pub struct Fibonacci {
+    curr: u64,
+    next: u64,
+}
+
+impl Fibonacci {
+    pub const fn new() -> Self {
+        Self { curr: 0, next: 1 }
+    }
+}
+
+impl Default for Fibonacci {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Iterator for Fibonacci {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let out = self.curr;
+        let sum = self.curr.checked_add(self.next)?;
+        self.curr = self.next;
+        self.next = sum;
+        Some(out)
+    }
+}",
+    },
+    RustPattern {
+        id: "generic_trait_bound",
+        title: "Generic helper using Ord + Copy trait bounds",
+        layer: RustLayer::Idiomatic,
+        keywords: &["generic", "trait bound", "ord", "copy", "clamp", "min", "max"],
+        code: r"pub fn slice_min_max<T: Ord + Copy>(items: &[T]) -> Option<(T, T)> {
+    let first = *items.first()?;
+    let mut min_v = first;
+    let mut max_v = first;
+    for &item in items.iter().skip(1) {
+        if item < min_v {
+            min_v = item;
+        }
+        if item > max_v {
+            max_v = item;
+        }
+    }
+    Some((min_v, max_v))
+}",
+    },
+    RustPattern {
+        id: "zero_copy_kv",
+        title: "Zero-copy key=value config line parser",
+        layer: RustLayer::Production,
+        keywords: &["config", "key", "value", "kv", "parse", "env", "ini"],
+        code: r"pub fn parse_kv_pairs<'a>(input: &'a str) -> Vec<(&'a str, &'a str)> {
+    input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}",
+    },
 ];
 
 /// Retrieve the top `top_k` most relevant verified Rust patterns for `query`.

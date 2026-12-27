@@ -473,11 +473,34 @@ pub fn cmd_run(
             if verdict.contains("PASS") {
                 writeln!(out, "{draft_trimmed}")?;
                 out.flush()?;
+                let _ = axion_core::append_trace(
+                    &axion_core::default_trace_path(),
+                    &axion_core::VerifiedTrace {
+                        kind: "math_verify",
+                        model: &resolved_target,
+                        prompt,
+                        response: draft_trimmed,
+                        verdict,
+                        elapsed_ms: u64::try_from(e1.as_millis()).unwrap_or(u64::MAX),
+                    },
+                );
                 (g1, e1, s1)
             } else if let Some((exact_verdict, root)) = solve_prompt_linear(prompt) {
                 writeln!(out, "{exact_verdict}")?;
                 writeln!(out, "Final answer: {root}")?;
                 out.flush()?;
+                let exact_resp = format!("Final answer: {root}");
+                let _ = axion_core::append_trace(
+                    &axion_core::default_trace_path(),
+                    &axion_core::VerifiedTrace {
+                        kind: "math_solve_exact",
+                        model: &resolved_target,
+                        prompt,
+                        response: &exact_resp,
+                        verdict: &exact_verdict,
+                        elapsed_ms: u64::try_from(e1.as_millis()).unwrap_or(u64::MAX),
+                    },
+                );
                 (g1, e1, s1)
             } else {
                 writeln!(
