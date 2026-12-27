@@ -873,3 +873,22 @@ pub fn cmd_chat(
     }
     Ok(())
 }
+
+/// Export curated `rust_kb` patterns, `knowledge_kb` cards, and verified traces as SFT JSONL.
+pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
+    let trace_path = traces.map_or_else(
+        axion_core::trace::default_trace_path,
+        std::path::PathBuf::from,
+    );
+    let out_path = std::path::Path::new(out);
+    let stats = axion_core::trace::export_sft_dataset(&trace_path, out_path)?;
+    println!(
+        "Exported {} SFT examples to {} (rust_kb: {}, knowledge_kb: {}, verified_traces: {})",
+        stats.total(),
+        out_path.display(),
+        stats.rust_patterns,
+        stats.knowledge_cards,
+        stats.verified_traces,
+    );
+    Ok(())
+}

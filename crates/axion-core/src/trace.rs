@@ -76,6 +76,134 @@ pub fn append_trace(path: &Path, trace: &VerifiedTrace<'_>) -> io::Result<()> {
     writeln!(file, "{}", format_trace_jsonl(trace))
 }
 
+/// Summary counts produced by [`export_sft_dataset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SftExportStats {
+    pub rust_patterns: usize,
+    pub knowledge_cards: usize,
+    pub verified_traces: usize,
+}
+
+impl SftExportStats {
+    /// Total chat-SFT examples written.
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.rust_patterns + self.knowledge_cards + self.verified_traces
+    }
+}
+
+/// Format a single chat-SFT training example as OpenAI/Axolotl JSONL (no trailing newline).
+#[must_use]
+pub fn format_sft_pair_jsonl(system: &str, user: &str, assistant: &str, source: &str) -> String {
+    format!(
+        "{{\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}},{{\"role\":\"assistant\",\"content\":\"{}\"}}],\"source\":\"{}\"}}",
+        json_escape(system),
+        json_escape(user),
+        json_escape(assistant),
+        json_escape(source),
+    )
+}
+
+/// Extract a JSON string field value produced by [`format_trace_jsonl`].
+#[must_use]
+pub fn extract_json_str(line: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = line.find(&needle)? + needle.len();
+    let rest = line.get(start..)?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code)?);
+                }
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Export curated `rust_kb` patterns, `knowledge_kb` cards, and verified JSONL traces
+/// into a single chat-format SFT JSONL file ready for QLoRA/SFT fine-tuning.
+///
+/// # Errors
+/// Returns [`io::Error`] if reading traces or writing the output file fails.
+pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftExportStats> {
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            create_dir_all(parent)?;
+        }
+    }
+    let mut out = std::io::BufWriter::new(std::fs::File::create(out_path)?);
+    let mut stats = SftExportStats {
+        rust_patterns: 0,
+        knowledge_cards: 0,
+        verified_traces: 0,
+    };
+
+    let rust_sys = "You are Axion's senior Rust engineer. Write idiomatic, panic-free Rust code without unwrap() or expect(). Output only clean code in a single ```rust block.";
+    for pat in crate::rust_kb::RUST_PATTERNS {
+        let user = format!("Write idiomatic, panic-free Rust code for: {}.", pat.title);
+        let assistant = format!("```rust\n{}\n```", pat.code);
+        let source = format!("rust_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(rust_sys, &user, &assistant, &source))?;
+        stats.rust_patterns += 1;
+    }
+
+    let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
+    for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
+        let user = format!(
+            "Explain {} with the exact formula and Axion tool command.",
+            card.title
+        );
+        let assistant = format!("{}\n\nTool: {}", card.formula, card.tool_hint);
+        let source = format!("knowledge_kb:{}", card.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(kb_sys, &user, &assistant, &source))?;
+        stats.knowledge_cards += 1;
+    }
+
+    if trace_path.exists() {
+        let raw = std::fs::read_to_string(trace_path)?;
+        let trace_sys = "You are Axion, a precise local AI engineer. Solve accurately and verify your work.";
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let (Some(kind), Some(prompt), Some(response)) = (
+                extract_json_str(trimmed, "kind"),
+                extract_json_str(trimmed, "prompt"),
+                extract_json_str(trimmed, "response"),
+            ) {
+                let source = format!("trace:{kind}");
+                writeln!(
+                    out,
+                    "{}",
+                    format_sft_pair_jsonl(trace_sys, &prompt, &response, &source)
+                )?;
+                stats.verified_traces += 1;
+            }
+        }
+    }
+
+    out.flush()?;
+    Ok(stats)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +223,41 @@ mod tests {
         assert!(line.contains("\\\"3x + 7 = 22\\\""));
         assert!(line.contains("line1\\nline2\\\\end"));
         assert!(line.contains("\"elapsed_ms\":1234"));
+    }
+
+    #[test]
+    fn extracts_escaped_json_strings_and_exports_sft() {
+        let trace = VerifiedTrace {
+            kind: "rust_verify_repaired",
+            model: "olmoe",
+            prompt: "Dedup \"items\"",
+            response: "```rust\nfn f() {}\n```",
+            verdict: "[rust-verify: PASS]",
+            elapsed_ms: 420,
+        };
+        let line = format_trace_jsonl(&trace);
+        assert_eq!(extract_json_str(&line, "kind").as_deref(), Some("rust_verify_repaired"));
+        assert_eq!(extract_json_str(&line, "prompt").as_deref(), Some("Dedup \"items\""));
+        assert_eq!(extract_json_str(&line, "response").as_deref(), Some("```rust\nfn f() {}\n```"));
+
+        let tmp = std::env::temp_dir().join("axion_sft_export_unit_test");
+        let _ = create_dir_all(&tmp);
+        let tpath = tmp.join("traces.jsonl");
+        let opath = tmp.join("sft.jsonl");
+        let _ = std::fs::remove_file(&tpath);
+        let _ = std::fs::remove_file(&opath);
+
+        let _ = append_trace(&tpath, &trace);
+        let stats = export_sft_dataset(&tpath, &opath).ok();
+        assert!(stats.is_some());
+        if let Some(s) = stats {
+            assert_eq!(s.rust_patterns, crate::rust_kb::RUST_PATTERNS.len());
+            assert_eq!(s.knowledge_cards, crate::knowledge_kb::KNOWLEDGE_CARDS.len());
+            assert_eq!(s.verified_traces, 1);
+            assert_eq!(s.total(), s.rust_patterns + s.knowledge_cards + 1);
+        }
+        let _ = std::fs::remove_file(&tpath);
+        let _ = std::fs::remove_file(&opath);
+        let _ = std::fs::remove_dir(&tmp);
     }
 }

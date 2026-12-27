@@ -59,6 +59,15 @@ enum Commands {
     VerifyRust {
         target: String,
     },
+    /// Export curated KB patterns and verified traces as chat-format SFT JSONL
+    ExportSft {
+        /// Output JSONL file path
+        #[arg(long, default_value = "data/axion_sft.jsonl")]
+        out: String,
+        /// Optional custom traces.jsonl input path
+        #[arg(long)]
+        traces: Option<String>,
+    },
     /// Run a real `Q8_0`, `Q4_K`, or `Q6_K` GGUF model and stream the full answer
     Run {
         path: String,
@@ -126,6 +135,7 @@ fn main() -> Result<()> {
         } => commands::cmd_template(&arch, &prompt, &system),
         Commands::Tool { call } => commands::cmd_tool(&call),
         Commands::VerifyRust { target } => commands::cmd_verify_rust(&target),
+        Commands::ExportSft { out, traces } => commands::cmd_export_sft(&out, traces.as_deref()),
         Commands::Run {
             path,
             prompt,
