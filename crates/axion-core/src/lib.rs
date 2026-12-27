@@ -1,3 +1,4 @@
+pub mod arch;
 pub mod calculus_prob;
 pub mod catalog;
 pub mod hardware;
@@ -9,6 +10,12 @@ pub mod router;
 pub mod template;
 pub mod units;
 
+pub use arch::{
+    align_up, amdahl_speedup, bf16_bits_to_f32, cache_lines_spanned, compute_struct_layout,
+    f32_to_bf16_bits, inspect_f32, littles_law_concurrency, roofline_analyze,
+    shares_cache_line, Bottleneck, FieldLayout, FloatClass, FloatParts, MemoryTier, RooflineReport,
+    StructLayout, CACHE_LINE_BYTES,
+};
 pub use calculus_prob::{
     bayes_update, cross_entropy_bits, entropy_bits, kl_divergence_bits, mean,
     numerical_derivative, numerical_integral_simpson, rk4_step, rms_norm, softmax, std_dev,
