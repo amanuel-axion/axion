@@ -10,6 +10,7 @@ pub mod reasoning;
 pub mod router;
 pub mod systems;
 pub mod template;
+pub mod tools;
 pub mod units;
 
 pub use arch::{
@@ -47,6 +48,7 @@ pub use systems::{
     sla_error_budget_s,
 };
 pub use router::{route_prompt, select_alias, Intent, ModelFamily, RouteDecision};
+pub use tools::{dispatch_tool, extract_tool_call};
 pub use template::{ChatMessage, ChatRole, ChatTemplate};
 pub use units::{
     cmos_dynamic_power, kinetic_energy, newtons_second_law, ohms_law_voltage,
