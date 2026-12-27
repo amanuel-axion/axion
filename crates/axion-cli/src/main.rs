@@ -68,6 +68,12 @@ enum Commands {
         top_p: f32,
         #[arg(long, default_value_t = 42)]
         seed: u64,
+        /// Enable single-pass `<think>...</think>` reasoning
+        #[arg(long)]
+        think: bool,
+        /// Enable two-pass draft + self-verification reasoning
+        #[arg(long)]
+        verify: bool,
     },
     /// Interactive multi-turn chat session in your terminal
     Chat {
@@ -119,13 +125,15 @@ fn main() -> Result<()> {
             temperature,
             top_p,
             seed,
+            think,
+            verify,
         } => {
             let sampler = SamplerConfig {
                 temperature,
                 top_p,
                 seed,
             };
-            commands::cmd_run(&path, &prompt, max_tokens, max_seq, raw, &system, sampler)
+            commands::cmd_run(&path, &prompt, max_tokens, max_seq, raw, &system, sampler, think, verify)
         }
         Commands::Chat {
             path,

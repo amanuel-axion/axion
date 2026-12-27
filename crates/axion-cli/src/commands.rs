@@ -251,6 +251,7 @@ fn fit_history_prompt(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_run(
     target: &str,
     prompt: &str,
@@ -259,10 +260,48 @@ pub fn cmd_run(
     raw: bool,
     system: &str,
     sampler: SamplerConfig,
+    force_think: bool,
+    force_verify: bool,
 ) -> Result<()> {
+    use axion_core::{build_verify_prompt, route_prompt, select_alias, system_prompt_for, ReasoningMode};
     let cfg = ModelConfig::load();
+    let is_auto = target.eq_ignore_ascii_case("auto");
+    let mut reasoning_mode = if force_verify {
+        ReasoningMode::Verify
+    } else if force_think {
+        ReasoningMode::Think
+    } else {
+        ReasoningMode::Direct
+    };
+    let resolved_target = if is_auto {
+        let rt0 = Instant::now();
+        let decision = route_prompt(prompt);
+        let rt_us = rt0.elapsed().as_micros();
+        if !force_think && !force_verify {
+            reasoning_mode = decision.reasoning;
+        }
+        let aliases: Vec<String> = cfg.aliases.keys().cloned().collect();
+        let picked = select_alias(&decision, &aliases).map(str::to_string);
+        picked.as_ref().map_or_else(
+            || target.to_string(),
+            |alias| {
+                eprintln!(
+                    "[router: {} · {} | {}.{:03}ms | reason={} | est_tok={}]",
+                    alias,
+                    reasoning_mode.label(),
+                    rt_us / 1000,
+                    rt_us % 1000,
+                    decision.reason,
+                    decision.est_tokens,
+                );
+                alias.clone()
+            },
+        )
+    } else {
+        target.to_string()
+    };
     let path = cfg
-        .resolve(Some(target))
+        .resolve(if is_auto && resolved_target == "auto" { None } else { Some(&resolved_target) })
         .ok_or_else(|| anyhow::anyhow!("no model found for '{target}'"))?;
     if axion_engine::gguf::inspect_gguf_file(&path)
         .is_ok_and(|info| info.architecture.eq_ignore_ascii_case("mamba2"))
@@ -318,10 +357,15 @@ pub fn cmd_run(
         model.summary.name.as_deref(),
         model.summary.chat_template.as_deref(),
     );
+    let sys_prompt = if raw {
+        Cow::Borrowed(system)
+    } else {
+        Cow::Owned(system_prompt_for(system, reasoning_mode))
+    };
     let input: Cow<'_, str> = if raw {
         Cow::Borrowed(prompt)
     } else {
-        Cow::Owned(tpl.format_single_turn(system, prompt))
+        Cow::Owned(tpl.format_single_turn(&sys_prompt, prompt))
     };
 
     let mut out = io::stdout().lock();
@@ -345,19 +389,56 @@ pub fn cmd_run(
     let t0 = Instant::now();
     let mut rng_state = sampler.seed;
     let mut cached_ids = Vec::new();
-    let mut stream = Utf8StreamWriter::new(&mut out);
-    let (generated, gen_elapsed, _) = generate(
-        &model,
-        &mut session,
-        &mut stream,
-        &input,
-        max_tokens,
-        sampler,
-        &mut rng_state,
-        &mut cached_ids,
-        false,
-    )?;
-    drop(stream);
+    let (generated, gen_elapsed, _) = if reasoning_mode == ReasoningMode::Verify && !raw {
+        let mut draft_bytes = Vec::new();
+        let (g1, e1, _) = {
+            let mut draft_stream = Utf8StreamWriter::new(&mut draft_bytes);
+            generate(
+                &model,
+                &mut session,
+                &mut draft_stream,
+                &input,
+                max_tokens,
+                sampler,
+                &mut rng_state,
+                &mut cached_ids,
+                false,
+            )?
+        };
+        let draft_text = String::from_utf8_lossy(&draft_bytes);
+        writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
+        out.flush()?;
+        let verify_user = build_verify_prompt(prompt, draft_text.trim());
+        let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+        session.reset();
+        cached_ids.clear();
+        let mut stream = Utf8StreamWriter::new(&mut out);
+        let (g2, e2, stop) = generate(
+            &model,
+            &mut session,
+            &mut stream,
+            &verify_input,
+            max_tokens,
+            sampler,
+            &mut rng_state,
+            &mut cached_ids,
+            false,
+        )?;
+        (g1 + g2, e1 + e2, stop)
+    } else {
+        let mut stream = Utf8StreamWriter::new(&mut out);
+        generate(
+            &model,
+            &mut session,
+            &mut stream,
+            &input,
+            max_tokens,
+            sampler,
+            &mut rng_state,
+            &mut cached_ids,
+            false,
+        )?
+    };
 
     let stats = GenerationStats {
         tokens: generated,
