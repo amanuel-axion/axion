@@ -263,7 +263,7 @@ pub fn cmd_run(
     force_think: bool,
     force_verify: bool,
 ) -> Result<()> {
-    use axion_core::{build_verify_prompt, route_prompt, select_alias, system_prompt_for, ReasoningMode};
+    use axion_core::{build_verify_prompt, route_prompt, select_alias, system_prompt_for, verify_prompt_draft, ReasoningMode};
     let cfg = ModelConfig::load();
     let is_auto = target.eq_ignore_ascii_case("auto");
     let mut reasoning_mode = if force_verify {
@@ -391,7 +391,7 @@ pub fn cmd_run(
     let mut cached_ids = Vec::new();
     let (generated, gen_elapsed, _) = if reasoning_mode == ReasoningMode::Verify && !raw {
         let mut draft_bytes = Vec::new();
-        let (g1, e1, _) = {
+        let (g1, e1, s1) = {
             let mut draft_stream = Utf8StreamWriter::new(&mut draft_bytes);
             generate(
                 &model,
@@ -406,25 +406,64 @@ pub fn cmd_run(
             )?
         };
         let draft_text = String::from_utf8_lossy(&draft_bytes);
-        writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
-        out.flush()?;
-        let verify_user = build_verify_prompt(prompt, draft_text.trim());
-        let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
-        session.reset();
-        cached_ids.clear();
-        let mut stream = Utf8StreamWriter::new(&mut out);
-        let (g2, e2, stop) = generate(
-            &model,
-            &mut session,
-            &mut stream,
-            &verify_input,
-            max_tokens,
-            sampler,
-            &mut rng_state,
-            &mut cached_ids,
-            false,
-        )?;
-        (g1 + g2, e1 + e2, stop)
+        let draft_trimmed = draft_text.trim();
+        let math_verdict = verify_prompt_draft(prompt, draft_trimmed);
+        if let Some(ref verdict) = math_verdict {
+            writeln!(out, "{verdict}")?;
+            out.flush()?;
+            if verdict.contains("PASS") {
+                writeln!(out, "{draft_trimmed}")?;
+                out.flush()?;
+                (g1, e1, s1)
+            } else {
+                writeln!(
+                    out,
+                    "[verify: math check failed, running pass 2 ({g1} tok draft in {:.2}s)...]",
+                    e1.as_secs_f64()
+                )?;
+                out.flush()?;
+                let verify_user = format!(
+                    "{}\n\nDETERMINISTIC CHECK: {verdict}\nYour draft answer is mathematically WRONG. Recompute step by step and output the corrected Final answer.",
+                    build_verify_prompt(prompt, draft_trimmed)
+                );
+                let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+                session.reset();
+                cached_ids.clear();
+                let mut stream = Utf8StreamWriter::new(&mut out);
+                let (g2, e2, stop) = generate(
+                    &model,
+                    &mut session,
+                    &mut stream,
+                    &verify_input,
+                    max_tokens,
+                    sampler,
+                    &mut rng_state,
+                    &mut cached_ids,
+                    false,
+                )?;
+                (g1 + g2, e1 + e2, stop)
+            }
+        } else {
+            writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
+            out.flush()?;
+            let verify_user = build_verify_prompt(prompt, draft_trimmed);
+            let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
+            session.reset();
+            cached_ids.clear();
+            let mut stream = Utf8StreamWriter::new(&mut out);
+            let (g2, e2, stop) = generate(
+                &model,
+                &mut session,
+                &mut stream,
+                &verify_input,
+                max_tokens,
+                sampler,
+                &mut rng_state,
+                &mut cached_ids,
+                false,
+            )?;
+            (g1 + g2, e1 + e2, stop)
+        }
     } else {
         let mut stream = Utf8StreamWriter::new(&mut out);
         generate(

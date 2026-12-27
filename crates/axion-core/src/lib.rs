@@ -1,11 +1,17 @@
 pub mod catalog;
 pub mod hardware;
+pub mod math_verify;
 pub mod reasoning;
 pub mod router;
 pub mod template;
 
 pub use catalog::{default_catalog, evaluate_fit, FitStatus, ModelSpec, ModelSupport, ModelTier};
 pub use hardware::HardwareProfile;
+pub use math_verify::{
+    eval_expr, eval_expr_with_vars, extract_final_number, extract_simple_equation,
+    factorial_u128, gcd, is_prime, lcm, mod_pow, verify_equation, verify_equality,
+    verify_prompt_draft, EquationCheck, MathError,
+};
 pub use reasoning::{build_verify_prompt, split_think_response, system_prompt_for, ReasoningMode, ThinkChunk, ThinkStreamParser};
 pub use router::{route_prompt, select_alias, Intent, ModelFamily, RouteDecision};
 pub use template::{ChatMessage, ChatRole, ChatTemplate};
