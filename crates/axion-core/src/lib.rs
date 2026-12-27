@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod hardware;
 pub mod linalg;
 pub mod math_verify;
+pub mod physics_sim;
 pub mod reasoning;
 pub mod router;
 pub mod template;
@@ -16,6 +17,11 @@ pub use calculus_prob::{
 pub use catalog::{default_catalog, evaluate_fit, FitStatus, ModelSpec, ModelSupport, ModelTier};
 pub use hardware::HardwareProfile;
 pub use linalg::{cosine_similarity, dot, l2_distance, l2_norm, manhattan_distance, LinalgError, Matrix};
+pub use physics_sim::{
+    landauer_limit_j, photon_energy_j, projectile_motion, rc_time_constant_s,
+    simulate_cpu_thermal, simulate_rc_charging, wavelength_m, PhysicsError, ProjectileResult,
+    ThermalConfig, ThermalTrace,
+};
 pub use math_verify::{
     eval_expr, eval_expr_with_vars, extract_final_number, extract_simple_equation,
     factorial_u128, gcd, is_prime, lcm, mod_pow, verify_equation, verify_equality,
