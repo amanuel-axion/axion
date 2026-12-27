@@ -1,4 +1,5 @@
 pub mod arch;
+pub mod binary;
 pub mod calculus_prob;
 pub mod catalog;
 pub mod hardware;
@@ -15,6 +16,10 @@ pub use arch::{
     f32_to_bf16_bits, inspect_f32, littles_law_concurrency, roofline_analyze,
     shares_cache_line, Bottleneck, FieldLayout, FloatClass, FloatParts, MemoryTier, RooflineReport,
     StructLayout, CACHE_LINE_BYTES,
+};
+pub use binary::{
+    constant_time_eq, crc32_ieee, fnv1a_64, shannon_entropy_bytes, verify_magic,
+    BinaryError, ByteReader,
 };
 pub use calculus_prob::{
     bayes_update, cross_entropy_bits, entropy_bits, kl_divergence_bits, mean,
