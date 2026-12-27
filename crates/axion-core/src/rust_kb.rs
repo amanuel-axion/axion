@@ -35,7 +35,7 @@ pub const RUST_PATTERNS: &[RustPattern] = &[
         id: "checked_div",
         title: "Safe integer division without panic",
         layer: RustLayer::Idiomatic,
-        keywords: &["div", "divide", "safe_div", "checked_div", "zero", "division", "option"],
+        keywords: &["div", "divide", "safe_div", "checked_div", "division"],
         code: r"pub fn safe_div(a: i64, b: i64) -> Option<i64> {
     a.checked_div(b)
 }",
@@ -134,7 +134,7 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         id: "binary_search",
         title: "Overflow-safe binary search on sorted slice",
         layer: RustLayer::Algorithm,
-        keywords: &["binary_search", "search", "sorted", "slice", "index"],
+        keywords: &["binary_search", "binary search", "sorted slice"],
         code: r"pub fn binary_search(sorted: &[i32], target: i32) -> Option<usize> {
     let mut lo = 0usize;
     let mut hi = sorted.len();
@@ -201,7 +201,7 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         id: "zero_copy_slice",
         title: "Zero-copy slice reading without indexing panics",
         layer: RustLayer::Memory,
-        keywords: &["zero_copy", "borrow", "slice", "bytes", "reader", "cursor", "parse"],
+        keywords: &["zero_copy", "zero-copy", "split_header", "header bytes", "cursor"],
         code: r"pub fn split_header(buf: &[u8], header_len: usize) -> Option<(&[u8], &[u8])> {
     if buf.len() < header_len {
         return None;
@@ -342,7 +342,7 @@ pub fn parallel_push(items: &[i32]) -> Vec<i32> {
         id: "bufread_lines",
         title: "Streaming line reader with BufReader (constant memory)",
         layer: RustLayer::Production,
-        keywords: &["file", "read", "bufreader", "bufread", "lines", "stream", "io"],
+        keywords: &["bufreader", "bufread", "read_line", "stdin", "stream lines", "file lines"],
         code: r"use std::io::{self, BufRead};
 
 pub fn count_matching_lines<R: BufRead>(reader: R, needle: &str) -> io::Result<usize> {
@@ -469,7 +469,7 @@ impl Iterator for Fibonacci {
         id: "generic_trait_bound",
         title: "Generic helper using Ord + Copy trait bounds",
         layer: RustLayer::Idiomatic,
-        keywords: &["generic", "trait bound", "ord", "copy", "clamp", "min", "max"],
+        keywords: &["generic", "trait bound", "slice_min_max", "clamp"],
         code: r"pub fn slice_min_max<T: Ord + Copy>(items: &[T]) -> Option<(T, T)> {
     let first = *items.first()?;
     let mut min_v = first;
@@ -501,7 +501,35 @@ impl Iterator for Fibonacci {
         .collect()
 }",
     },
+    RustPattern {
+        id: "float_sort_total_cmp",
+        title: "Panic-free f64 sorting with f64::total_cmp (never partial_cmp().unwrap())",
+        layer: RustLayer::Idiomatic,
+        keywords: &["f64", "float", "median", "sort", "total_cmp", "partial_cmp", "nan"],
+        code: r"pub fn sort_floats(values: &[f64]) -> Vec<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted
+}",
+    },
 ];
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let n = needle.to_ascii_lowercase();
+    let mut start = 0usize;
+    let bytes = haystack.as_bytes();
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(&n)) {
+        let idx = start + rel;
+        let end = idx + n.len();
+        let left_ok = idx == 0 || !bytes.get(idx - 1).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        let right_ok = !bytes.get(end).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
 
 /// Retrieve the top `top_k` most relevant verified Rust patterns for `query`.
 #[must_use]
@@ -514,11 +542,11 @@ pub fn retrieve_rust_patterns(query: &str, top_k: usize) -> Vec<&'static RustPat
         .iter()
         .filter_map(|pat| {
             let mut score = 0usize;
-            if lower.contains(pat.id) {
+            if contains_word(&lower, pat.id) {
                 score += 6;
             }
             for &kw in pat.keywords {
-                if lower.contains(kw) {
+                if contains_word(&lower, kw) {
                     score += 2;
                 }
             }
@@ -566,6 +594,12 @@ mod tests {
         let hex = retrieve_rust_patterns("Write parse_hex_byte in Rust", 2);
         assert_eq!(hex.len(), 1);
         assert!(hex.first().is_some_and(|p| p.id == "parse_hex_byte"));
+
+        let pal = retrieve_rust_patterns("Write a Rust function is_palindrome(s: &str) -> bool", 2);
+        assert!(pal.is_empty(), "unrelated prompt should not inject noise, got {pal:?}");
+
+        let med = retrieve_rust_patterns("Write a Rust function median_f64(values: &[f64]) -> Option<f64>", 2);
+        assert!(med.first().is_some_and(|p| p.id == "float_sort_total_cmp"));
 
         let div = retrieve_rust_patterns("Implement safe_div without panic", 1);
         assert!(div.first().is_some_and(|p| p.id == "checked_div"));

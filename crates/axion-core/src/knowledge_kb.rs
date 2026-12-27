@@ -142,6 +142,23 @@ pub const KNOWLEDGE_CARDS: &[KnowledgeCard] = &[
     },
 ];
 
+fn kb_contains_word(haystack: &str, needle: &str) -> bool {
+    let n = needle.to_ascii_lowercase();
+    let mut start = 0usize;
+    let bytes = haystack.as_bytes();
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(&n)) {
+        let idx = start + rel;
+        let end = idx + n.len();
+        let left_ok = idx == 0 || !bytes.get(idx - 1).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        let right_ok = !bytes.get(end).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// Retrieve the top `top_k` relevant Pillar 1–4 knowledge cards for `query`.
 #[must_use]
 pub fn retrieve_knowledge_cards(query: &str, top_k: usize) -> Vec<&'static KnowledgeCard> {
@@ -153,11 +170,11 @@ pub fn retrieve_knowledge_cards(query: &str, top_k: usize) -> Vec<&'static Knowl
         .iter()
         .filter_map(|card| {
             let mut score = 0usize;
-            if lower.contains(card.id) {
+            if kb_contains_word(&lower, card.id) {
                 score += 6;
             }
             for &kw in card.keywords {
-                if lower.contains(kw) {
+                if kb_contains_word(&lower, kw) {
                     score += 2;
                 }
             }
