@@ -815,6 +815,81 @@ fn parse_first_number(s: &str) -> Option<f64> {
     trimmed.get(..i)?.parse::<f64>().ok()
 }
 
+fn format_clean_num(val: f64) -> String {
+    if val.abs() < 1e-12 {
+        return "0".to_string();
+    }
+    let rounded = val.round();
+    if (val - rounded).abs() < 1e-9 {
+        #[allow(clippy::cast_possible_truncation)]
+        return format!("{}", rounded as i64);
+    }
+    format!("{val:.6}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Analytically solve a single-variable linear equation `lhs = rhs`.
+///
+/// Linearity is verified at `x = 0, 1, 2, -1` before computing the root, and the
+/// resulting root is verified by direct substitution.
+///
+/// # Errors
+/// Returns [`MathError`] if the equation is malformed, nonlinear, or has no unique root.
+pub fn solve_linear_equation(equation: &str, var: &str) -> Result<f64, MathError> {
+    let mut parts = equation.split('=');
+    let lhs_str = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| MathError::Parse("missing left-hand side of equation".to_string()))?;
+    let rhs_str = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| MathError::Parse("missing right-hand side of equation".to_string()))?;
+    if parts.next().is_some() {
+        return Err(MathError::Parse("equation has more than one '='".to_string()));
+    }
+    let eval_diff = |x: f64| -> Result<f64, MathError> {
+        let vars = [(var, x)];
+        Ok(eval_expr_with_vars(lhs_str, &vars)? - eval_expr_with_vars(rhs_str, &vars)?)
+    };
+    let d0 = eval_diff(0.0)?;
+    let d1 = eval_diff(1.0)?;
+    let d2 = eval_diff(2.0)?;
+    let dm1 = eval_diff(-1.0)?;
+    let slope = d1 - d0;
+    if (d2 - 2.0_f64.mul_add(slope, d0)).abs() > 1e-7 || (dm1 - (d0 - slope)).abs() > 1e-7 {
+        return Err(MathError::Domain("equation is not linear".to_string()));
+    }
+    if slope.abs() <= 1e-12 {
+        return Err(MathError::Domain("equation has no unique solution".to_string()));
+    }
+    let root = -d0 / slope;
+    let check = verify_equation(equation, var, root, 1e-7)?;
+    if !check.holds {
+        return Err(MathError::Domain("computed root failed substitution check".to_string()));
+    }
+    Ok(if root.abs() < 1e-12 { 0.0 } else { root })
+}
+
+/// Extract and analytically solve a single-variable linear equation from `prompt`.
+///
+/// Returns `(formatted_verdict, clean_root)` when solved and substitution-verified.
+#[must_use]
+pub fn solve_prompt_linear(prompt: &str) -> Option<(String, String)> {
+    let (eq, var) = extract_simple_equation(prompt)?;
+    let root = solve_linear_equation(&eq, &var).ok()?;
+    let check = verify_equation(&eq, &var, root, 1e-7).ok()?;
+    let root_s = format_clean_num(root);
+    let lhs_s = format_clean_num(check.lhs);
+    let rhs_s = format_clean_num(check.rhs);
+    let diff_s = format_clean_num(check.diff);
+    Some((
+        format!("[math-solve: EXACT] {eq} -> {var} = {root_s} (lhs={lhs_s}, rhs={rhs_s}, diff={diff_s})"),
+        root_s,
+    ))
+}
+
 /// Automatically check a model draft against a simple single-variable equation in `prompt`.
 ///
 /// Returns a deterministic verdict string if both an equation and candidate answer are found.
@@ -912,5 +987,11 @@ mod tests {
         let fail_verdict =
             verify_prompt_draft("Solve 3x + 7 = 22 for x", "So we get x = 4");
         assert!(fail_verdict.as_deref().is_some_and(|s| s.contains("FAIL")));
+
+        let solved = solve_linear_equation("9x + 5 = 4x - 20", "x");
+        assert!(matches!(solved, Ok(r) if (r + 5.0).abs() < 1e-9));
+        assert!(solve_linear_equation("x^2 - 9 = 0", "x").is_err());
+        let p_solved = solve_prompt_linear("Solve 9x + 5 = 4x - 20 for x");
+        assert!(p_solved.as_ref().is_some_and(|(v, r)| v.contains("EXACT") && r == "-5"));
     }
 }

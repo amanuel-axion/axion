@@ -263,7 +263,7 @@ pub fn cmd_run(
     force_think: bool,
     force_verify: bool,
 ) -> Result<()> {
-    use axion_core::{build_verify_prompt, route_prompt, select_alias, system_prompt_for, verify_prompt_draft, ReasoningMode};
+    use axion_core::{build_verify_prompt, route_prompt, select_alias, system_prompt_for, solve_prompt_linear, verify_prompt_draft, ReasoningMode};
     let cfg = ModelConfig::load();
     let is_auto = target.eq_ignore_ascii_case("auto");
     let mut reasoning_mode = if force_verify {
@@ -413,6 +413,11 @@ pub fn cmd_run(
             out.flush()?;
             if verdict.contains("PASS") {
                 writeln!(out, "{draft_trimmed}")?;
+                out.flush()?;
+                (g1, e1, s1)
+            } else if let Some((exact_verdict, root)) = solve_prompt_linear(prompt) {
+                writeln!(out, "{exact_verdict}")?;
+                writeln!(out, "Final answer: {root}")?;
                 out.flush()?;
                 (g1, e1, s1)
             } else {
