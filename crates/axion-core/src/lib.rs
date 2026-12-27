@@ -8,6 +8,7 @@ pub mod math_verify;
 pub mod physics_sim;
 pub mod reasoning;
 pub mod router;
+pub mod systems;
 pub mod template;
 pub mod units;
 
@@ -40,6 +41,11 @@ pub use math_verify::{
     solve_linear_equation, solve_prompt_linear, verify_prompt_draft, EquationCheck, MathError,
 };
 pub use reasoning::{build_verify_prompt, split_think_response, system_prompt_for, ReasoningMode, ThinkChunk, ThinkStreamParser};
+pub use systems::{
+    backoff_delay_ms, break_even_units, contains_secret_pattern, cost_per_million_tokens,
+    joules_per_token, parallel_availability, percentile_ms, roi_ratio, series_availability,
+    sla_error_budget_s,
+};
 pub use router::{route_prompt, select_alias, Intent, ModelFamily, RouteDecision};
 pub use template::{ChatMessage, ChatRole, ChatTemplate};
 pub use units::{
