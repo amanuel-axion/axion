@@ -646,6 +646,211 @@ pub fn run_pipeline(input: i64, stages: &[Box<dyn Transform>]) -> i64 {
     stages.iter().fold(input, |acc, stage| stage.apply(acc))
 }",
     },
+    RustPattern {
+        id: "simd_avx2_dot",
+        title: "AVX2+FMA dot product with runtime detection and scalar fallback",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["avx2", "simd", "fma", "dot product", "intrinsic", "vectorize"],
+        code: r#"pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            // SAFETY: feature check above guarantees AVX2 and FMA support.
+            return unsafe { dot_f32_avx2(&a[..n], &b[..n]) };
+        }
+    }
+    a.iter().zip(b.iter()).take(n).map(|(x, y)| x * y).sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::{_mm256_fmadd_ps, _mm256_loadu_ps, _mm256_setzero_ps, _mm256_storeu_ps};
+    let n = a.len().min(b.len());
+    let mut acc = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        // SAFETY: `i + 8 <= n` guarantees 8 readable f32s in both slices.
+        unsafe {
+            let va = _mm256_loadu_ps(a.as_ptr().add(i));
+            let vb = _mm256_loadu_ps(b.as_ptr().add(i));
+            acc = _mm256_fmadd_ps(va, vb, acc);
+        }
+        i += 8;
+    }
+    let mut lanes = [0.0f32; 8];
+    // SAFETY: `lanes` holds exactly 8 writable f32s.
+    unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), acc) };
+    let mut sum: f32 = lanes.iter().sum();
+    while i < n {
+        sum += a[i] * b[i];
+        i += 1;
+    }
+    sum
+}"#,
+    },
+    RustPattern {
+        id: "scoped_thread_map",
+        title: "Zero-clone parallel chunk transform with std::thread::scope",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["parallel map", "chunks_mut", "thread scope", "scoped thread"],
+        code: r"pub fn parallel_scale(data: &mut [i64], factor: i64, threads: usize) {
+    if data.is_empty() || threads == 0 {
+        return;
+    }
+    let chunk_size = data.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for chunk in data.chunks_mut(chunk_size) {
+            s.spawn(move || {
+                for v in chunk {
+                    *v *= factor;
+                }
+            });
+        }
+    });
+}",
+    },
+    RustPattern {
+        id: "cli_arg_parse",
+        title: "Zero-dependency CLI flag parser over &[String]",
+        layer: RustLayer::Production,
+        keywords: &["cli args", "argv", "flag parser", "env args", "no clap"],
+        code: r"pub fn parse_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == flag {
+            return iter.next().map(String::as_str);
+        }
+        if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+            return Some(rest);
+        }
+    }
+    None
+}",
+    },
+    RustPattern {
+        id: "atomic_spin_lock",
+        title: "Minimal AtomicBool acquire/release spinlock helper",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["spinlock", "atomicbool", "acquire release", "spin loop"],
+        code: r"use std::sync::atomic::{AtomicBool, Ordering};
+
+pub struct SpinFlag(AtomicBool);
+
+impl SpinFlag {
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    pub fn acquire(&self) {
+        while self
+            .0
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+    }
+
+    pub fn release(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}",
+    },
+    RustPattern {
+        id: "lru_evict_simple",
+        title: "Small panic-free Vec-backed LRU cache (no unsafe)",
+        layer: RustLayer::Algorithm,
+        keywords: &["lru", "lru cache", "evict", "least recently used"],
+        code: r"pub struct SimpleLru<K: Eq, V> {
+    cap: usize,
+    entries: Vec<(K, V)>,
+}
+
+impl<K: Eq, V> SimpleLru<K, V> {
+    pub const fn new(cap: usize) -> Self {
+        Self { cap, entries: Vec::new() }
+    }
+
+    pub fn get(&mut self, key: &K) -> Option<&V> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos);
+        self.entries.push(entry);
+        self.entries.last().map(|(_, v)| v)
+    }
+
+    pub fn insert(&mut self, key: K, val: V) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        } else if self.entries.len() == self.cap {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, val));
+    }
+}",
+    },
+    RustPattern {
+        id: "graph_bfs",
+        title: "BFS shortest path (hop count) on an adjacency list",
+        layer: RustLayer::Algorithm,
+        keywords: &["bfs", "breadth first", "shortest path", "graph", "adjacency"],
+        code: r"use std::collections::VecDeque;
+
+pub fn bfs_distance(adj: &[Vec<usize>], start: usize, goal: usize) -> Option<usize> {
+    if start >= adj.len() || goal >= adj.len() {
+        return None;
+    }
+    let mut dist: Vec<Option<usize>> = vec![None; adj.len()];
+    let mut queue = VecDeque::new();
+    if let Some(slot) = dist.get_mut(start) {
+        *slot = Some(0);
+    }
+    queue.push_back(start);
+    while let Some(node) = queue.pop_front() {
+        let d = dist.get(node).copied().flatten()?;
+        if node == goal {
+            return Some(d);
+        }
+        if let Some(neighbors) = adj.get(node) {
+            for &next in neighbors {
+                if dist.get(next).copied().flatten().is_none() {
+                    if let Some(slot) = dist.get_mut(next) {
+                        *slot = Some(d + 1);
+                    }
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    None
+}",
+    },
+    RustPattern {
+        id: "const_lookup_table",
+        title: "Compile-time const fn lookup table (zero runtime init)",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["const fn", "lookup table", "lut", "compile time"],
+        code: r"pub const SQUARES: [u32; 16] = {
+    let mut table = [0u32; 16];
+    let mut i = 0usize;
+    while i < 16 {
+        table[i] = (i as u32) * (i as u32);
+        i += 1;
+    }
+    table
+};",
+    },
+    RustPattern {
+        id: "json_escape_safe",
+        title: "RFC 8259 JSON string escaping without serde",
+        layer: RustLayer::Production,
+        keywords: &["json escape", "rfc 8259", "no serde", "escape string"],
+        code: "pub fn escape_json(input: &str) -> String {\n    let mut out = String::with_capacity(input.len());\n    for ch in input.chars() {\n        match ch {\n            '\"' => out.push_str(\"\\\"\"),\n            '\\\\' => out.push_str(\"\\\\\\\\\"),\n            '\\n' => out.push_str(\"\\\\n\"),\n            '\\r' => out.push_str(\"\\\\r\"),\n            '\\t' => out.push_str(\"\\\\t\"),\n            c => out.push(c),\n        }\n    }\n    out\n}",
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {
