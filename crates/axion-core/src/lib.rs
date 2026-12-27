@@ -6,6 +6,7 @@ pub mod math_verify;
 pub mod reasoning;
 pub mod router;
 pub mod template;
+pub mod units;
 
 pub use calculus_prob::{
     bayes_update, cross_entropy_bits, entropy_bits, kl_divergence_bits, mean,
@@ -23,6 +24,11 @@ pub use math_verify::{
 pub use reasoning::{build_verify_prompt, split_think_response, system_prompt_for, ReasoningMode, ThinkChunk, ThinkStreamParser};
 pub use router::{route_prompt, select_alias, Intent, ModelFamily, RouteDecision};
 pub use template::{ChatMessage, ChatRole, ChatTemplate};
+pub use units::{
+    cmos_dynamic_power, kinetic_energy, newtons_second_law, ohms_law_voltage,
+    speed_of_light_latency_s, thermal_rise_k, Dim, Quantity, UnitError, BOLTZMANN_J_K,
+    ELEMENTARY_CHARGE_C, PLANCK_J_S, SPEED_OF_LIGHT_M_S,
+};
 
 #[cfg(test)]
 mod tests {
