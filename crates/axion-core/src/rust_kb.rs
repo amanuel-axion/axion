@@ -851,6 +851,194 @@ pub fn bfs_distance(adj: &[Vec<usize>], start: usize, goal: usize) -> Option<usi
         keywords: &["json escape", "rfc 8259", "no serde", "escape string"],
         code: "pub fn escape_json(input: &str) -> String {\n    let mut out = String::with_capacity(input.len());\n    for ch in input.chars() {\n        match ch {\n            '\"' => out.push_str(\"\\\"\"),\n            '\\\\' => out.push_str(\"\\\\\\\\\"),\n            '\\n' => out.push_str(\"\\\\n\"),\n            '\\r' => out.push_str(\"\\\\r\"),\n            '\\t' => out.push_str(\"\\\\t\"),\n            c => out.push(c),\n        }\n    }\n    out\n}",
     },
+    // --- Gap 3: Unsafe Rust, FFI & SIMD ---
+    RustPattern {
+        id: "ffi_c_abi_repr_c",
+        title: "C-ABI repr(C) struct and null-checked extern C helper",
+        layer: RustLayer::Production,
+        keywords: &["ffi", "extern", "repr", "c_abi", "abi", "raw", "pointer", "null"],
+        code: r"#[repr(C)]
+pub struct Vec2F {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// # Safety
+/// If `ptr` is non-null, it must be valid for reads of one initialized `Vec2F`.
+pub unsafe fn vec2_dot_c(ptr: *const Vec2F) -> f32 {
+    if ptr.is_null() {
+        return 0.0;
+    }
+    // SAFETY: Caller guarantees non-null `ptr` is aligned and initialized.
+    let v = unsafe { &*ptr };
+    v.x.mul_add(v.x, v.y * v.y)
+}",
+    },
+    RustPattern {
+        id: "unsafe_nonnull_slice_ref",
+        title: "Checked NonNull slice reconstruction with alignment guard",
+        layer: RustLayer::Memory,
+        keywords: &["nonnull", "unsafe", "raw", "pointer", "from_raw_parts", "aliasing", "align"],
+        code: r"use std::mem::align_of;
+use std::ptr::NonNull;
+
+/// # Safety
+/// `ptr` must point to `len` initialized, properly aligned `T` values valid for `'a`
+/// with no mutable aliases during `'a`.
+pub unsafe fn safe_slice_from_nonnull<'a, T>(ptr: NonNull<T>, len: usize) -> Option<&'a [T]> {
+    let addr = ptr.as_ptr() as usize;
+    if !addr.is_multiple_of(align_of::<T>()) {
+        return None;
+    }
+    // SAFETY: Alignment verified above; validity, initialization, and aliasing upheld by caller.
+    Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len) })
+}",
+    },
+    RustPattern {
+        id: "simd_checked_slice_chunks",
+        title: "SIMD-friendly chunks_exact dot product with scalar tail",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["simd", "dot", "chunks_exact", "vectorize", "avx", "neon", "kernel"],
+        code: r"pub fn dot_f32_vectorizable(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let mut acc = [0.0_f32; 4];
+    let ac = a[..n].chunks_exact(4);
+    let bc = b[..n].chunks_exact(4);
+    let a_rem = ac.remainder();
+    let b_rem = bc.remainder();
+    for (x, y) in ac.zip(bc) {
+        acc[0] = x[0].mul_add(y[0], acc[0]);
+        acc[1] = x[1].mul_add(y[1], acc[1]);
+        acc[2] = x[2].mul_add(y[2], acc[2]);
+        acc[3] = x[3].mul_add(y[3], acc[3]);
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for (x, y) in a_rem.iter().zip(b_rem.iter()) {
+        sum = x.mul_add(*y, sum);
+    }
+    sum
+}",
+    },
+    // --- Gap 4: Async Rust & Pinning ---
+    RustPattern {
+        id: "async_custom_future_pin",
+        title: "Manual std Future implementation with Pin and Poll",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["async", "future", "pin", "poll", "waker", "context", "unpin"],
+        code: r"use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+pub struct ReadyValue<T>(Option<T>);
+
+impl<T> ReadyValue<T> {
+    pub const fn new(val: T) -> Self {
+        Self(Some(val))
+    }
+}
+
+impl<T: Unpin> Future for ReadyValue<T> {
+    type Output = Option<T>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(self.get_mut().0.take())
+    }
+}",
+    },
+    RustPattern {
+        id: "async_send_sync_bound",
+        title: "Boxed Send Future helper enforcing Send across await",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["async", "send", "sync", "await", "pin", "box_future", "tokio"],
+        code: r"use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub fn erase_send_future<'a, F, T>(fut: F) -> BoxFuture<'a, T>
+where
+    F: Future<Output = T> + Send + 'a,
+{
+    Box::pin(fut)
+}",
+    },
+    // --- Gap 5: Traits, Generics & Type-State Pattern ---
+    RustPattern {
+        id: "typestate_phantom_data",
+        title: "Zero-cost type-state pattern using PhantomData",
+        layer: RustLayer::Idiomatic,
+        keywords: &["typestate", "phantom", "phantomdata", "state_machine", "marker", "builder"],
+        code: r"use std::marker::PhantomData;
+
+pub struct Closed;
+pub struct Open;
+
+pub struct Channel<State> {
+    id: u64,
+    _state: PhantomData<State>,
+}
+
+impl Channel<Closed> {
+    pub const fn new(id: u64) -> Self {
+        Self { id, _state: PhantomData }
+    }
+
+    pub const fn open(self) -> Channel<Open> {
+        Channel { id: self.id, _state: PhantomData }
+    }
+}
+
+impl Channel<Open> {
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub const fn close(self) -> Channel<Closed> {
+        Channel { id: self.id, _state: PhantomData }
+    }
+}",
+    },
+    RustPattern {
+        id: "associated_type_trait",
+        title: "Trait with associated type and generic accumulator",
+        layer: RustLayer::Idiomatic,
+        keywords: &["associated", "trait", "generic", "bound", "abstraction", "where"],
+        code: r"pub trait Reducer {
+    type Item;
+    type Output;
+
+    fn init(&self) -> Self::Output;
+    fn step(&self, acc: Self::Output, item: Self::Item) -> Self::Output;
+}
+
+pub fn fold_with<R: Reducer>(reducer: &R, items: impl IntoIterator<Item = R::Item>) -> R::Output {
+    let mut acc = reducer.init();
+    for item in items {
+        acc = reducer.step(acc, item);
+    }
+    acc
+}",
+    },
+    // --- Gap 6: Declarative Macros ---
+    RustPattern {
+        id: "macro_rules_hygienic",
+        title: "Hygienic macro_rules helper returning Result without panic",
+        layer: RustLayer::Production,
+        keywords: &["macro", "macro_rules", "hygienic", "dsl", "declarative"],
+        code: r#"#[macro_export]
+macro_rules! ensure_ok {
+    ($cond:expr, $err:expr $(,)?) => {
+        if !$cond {
+            return Err($err);
+        }
+    };
+}
+
+pub fn validate_positive(n: i64) -> Result<i64, &'static str> {
+    ensure_ok!(n > 0, "value must be positive");
+    Ok(n)
+}"#,
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {

@@ -112,6 +112,16 @@ pub fn static_rust_audit(code: &str) -> Vec<String> {
         }
     }
 
+    if code.contains("transmute(") && !code.contains("SAFETY:") {
+        issues.push(
+            "Found `transmute(` without a `// SAFETY:` invariant comment documenting layout/validity.".to_string(),
+        );
+    }
+    if code.contains("async fn") && code.contains(".lock(") && code.contains(".await") {
+        issues.push(
+            "Possible `MutexGuard` held across `.await` in `async fn` (can deadlock or drop `Send`). Scope the lock before `.await`.".to_string(),
+        );
+    }
     issues
 }
 

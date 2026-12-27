@@ -268,8 +268,16 @@ pub fn cmd_verify_rust(target: &str) -> Result<()> {
     } else {
         target.to_string()
     };
-    let code = axion_core::rust_verify::extract_rust_block(&source).unwrap_or(source);
-    let res = crate::rust_loop::verify_rust_snippet(&code, 15);
+    let res = if std::path::Path::new(target)
+        .file_name()
+        .is_some_and(|n| n == "Cargo.toml")
+        && std::path::Path::new(target).exists()
+    {
+        crate::rust_loop::verify_rust_workspace(std::path::Path::new(target), 120)
+    } else {
+        let code = axion_core::rust_verify::extract_rust_block(&source).unwrap_or(source);
+        crate::rust_loop::verify_rust_snippet(&code, 15)
+    };
     println!("{}", axion_core::rust_verify::format_compiler_feedback(&res));
     if !res.is_clean() {
         bail!("rust verification failed");

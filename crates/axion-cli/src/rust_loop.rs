@@ -180,6 +180,35 @@ pub fn verify_rust_snippet(code: &str, timeout_secs: u64) -> RustCheckResult {
     }
 }
 
+/// Verifies a multi-crate Rust workspace using `cargo clippy --workspace --all-targets -- -D warnings`.
+pub fn verify_rust_workspace(manifest_path: &std::path::Path, timeout_secs: u64) -> RustCheckResult {
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let mut cmd = Command::new("cargo");
+    cmd.arg("clippy")
+        .arg("--manifest-path")
+        .arg(manifest_path)
+        .arg("--workspace")
+        .arg("--all-targets")
+        .arg("--")
+        .arg("-D")
+        .arg("warnings");
+
+    match run_with_timeout(&mut cmd, timeout) {
+        Ok((passed, stderr)) => RustCheckResult {
+            passed,
+            ran_tests: false,
+            static_issues: Vec::new(),
+            compiler_stderr: stderr,
+        },
+        Err(err_msg) => RustCheckResult {
+            passed: false,
+            ran_tests: false,
+            static_issues: Vec::new(),
+            compiler_stderr: err_msg,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
