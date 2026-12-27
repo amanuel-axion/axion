@@ -3,6 +3,7 @@ pub mod binary;
 pub mod calculus_prob;
 pub mod catalog;
 pub mod hardware;
+pub mod knowledge_kb;
 pub mod linalg;
 pub mod math_verify;
 pub mod physics_sim;
@@ -112,3 +113,5 @@ pub mod rust_verify;
 pub use rust_verify::{extract_rust_block, format_compiler_feedback, static_rust_audit, RustCheckResult};
 
 pub use rust_kb::{format_rust_context, retrieve_rust_patterns, RustLayer, RustPattern, RUST_PATTERNS};
+
+pub use knowledge_kb::{format_knowledge_context, retrieve_knowledge_cards, KnowledgeCard, KNOWLEDGE_CARDS};

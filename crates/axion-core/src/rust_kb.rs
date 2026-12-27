@@ -279,6 +279,111 @@ impl<T> RingBuffer<T> {
     }
 }",
     },
+    RustPattern {
+        id: "from_str_trait",
+        title: "Idiomatic std::str::FromStr with typed error",
+        layer: RustLayer::Idiomatic,
+        keywords: &["fromstr", "from_str", "parse", "trait", "impl", "struct"],
+        code: r#"use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port(pub u16);
+
+impl FromStr for Port {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let val: u16 = s.trim().parse().map_err(|_| "invalid port number")?;
+        if val == 0 {
+            return Err("port must be >= 1");
+        }
+        Ok(Self(val))
+    }
+}"#,
+    },
+    RustPattern {
+        id: "hashmap_entry",
+        title: "Frequency counting with HashMap::entry API",
+        layer: RustLayer::Idiomatic,
+        keywords: &["hashmap", "entry", "count", "frequency", "map", "word"],
+        code: r"use std::collections::HashMap;
+
+pub fn word_counts(text: &str) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for word in text.split_whitespace() {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    counts
+}",
+    },
+    RustPattern {
+        id: "arc_mutex_shared",
+        title: "Poison-safe Arc<Mutex<T>> across scoped threads",
+        layer: RustLayer::ConcurrencyPerf,
+        keywords: &["arc", "mutex", "thread", "spawn", "scope", "shared", "concurrent"],
+        code: r"use std::sync::{Arc, Mutex};
+
+pub fn parallel_push(items: &[i32]) -> Vec<i32> {
+    let out = Arc::new(Mutex::new(Vec::with_capacity(items.len())));
+    std::thread::scope(|s| {
+        for &item in items {
+            let out_ref = Arc::clone(&out);
+            s.spawn(move || {
+                if let Ok(mut guard) = out_ref.lock() {
+                    guard.push(item * 2);
+                }
+            });
+        }
+    });
+    out.lock().map_or_else(|e| e.into_inner().clone(), |g| g.clone())
+}",
+    },
+    RustPattern {
+        id: "bufread_lines",
+        title: "Streaming line reader with BufReader (constant memory)",
+        layer: RustLayer::Production,
+        keywords: &["file", "read", "bufreader", "bufread", "lines", "stream", "io"],
+        code: r"use std::io::{self, BufRead};
+
+pub fn count_matching_lines<R: BufRead>(reader: R, needle: &str) -> io::Result<usize> {
+    let mut count = 0usize;
+    for line in reader.lines() {
+        if line?.contains(needle) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}",
+    },
+    RustPattern {
+        id: "iterator_pipeline",
+        title: "Zero-panic iterator filter/map/sum pipeline",
+        layer: RustLayer::Idiomatic,
+        keywords: &["iterator", "filter", "map", "fold", "sum", "even", "positive"],
+        code: r"pub fn sum_even_positives(nums: &[i64]) -> i64 {
+    nums.iter()
+        .copied()
+        .filter(|&n| n > 0 && n % 2 == 0)
+        .sum()
+}",
+    },
+    RustPattern {
+        id: "raii_guard",
+        title: "RAII Drop scope guard for automatic resource cleanup",
+        layer: RustLayer::Memory,
+        keywords: &["raii", "drop", "cleanup", "guard", "temp", "resource", "defer"],
+        code: r"use std::path::PathBuf;
+
+pub struct TempFileGuard {
+    pub path: PathBuf,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}",
+    },
 ];
 
 /// Retrieve the top `top_k` most relevant verified Rust patterns for `query`.
@@ -308,7 +413,14 @@ pub fn retrieve_rust_patterns(query: &str, top_k: usize) -> Vec<&'static RustPat
         })
         .collect();
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-    scored.into_iter().take(top_k).map(|(_, p)| p).collect()
+    let top_score = scored.first().map_or(0, |(s, _)| *s);
+    let min_score = if top_score >= 6 { 4 } else { 1 };
+    scored
+        .into_iter()
+        .filter(|(s, _)| *s >= min_score)
+        .take(top_k)
+        .map(|(_, p)| p)
+        .collect()
 }
 
 /// Format retrieved patterns as a compact reference block for prompt injection.
@@ -335,6 +447,7 @@ mod tests {
     #[test]
     fn retrieves_relevant_patterns_fast() {
         let hex = retrieve_rust_patterns("Write parse_hex_byte in Rust", 2);
+        assert_eq!(hex.len(), 1);
         assert!(hex.first().is_some_and(|p| p.id == "parse_hex_byte"));
 
         let div = retrieve_rust_patterns("Implement safe_div without panic", 1);

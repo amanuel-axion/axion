@@ -406,7 +406,20 @@ pub fn cmd_run(
             "{system}\nReturn only a single ```rust code block with no extra prose."
         ))
     } else {
-        Cow::Owned(system_prompt_for(system, reasoning_mode))
+        let cards = axion_core::retrieve_knowledge_cards(prompt, 2);
+        let base_sys = system_prompt_for(system, reasoning_mode);
+        if cards.is_empty() {
+            Cow::Owned(base_sys)
+        } else {
+            let ids: Vec<&str> = cards.iter().map(|c| c.id).collect();
+            eprintln!(
+                "[kb: injected {} card(s): {}]",
+                cards.len(),
+                ids.join(", ")
+            );
+            let ctx = axion_core::format_knowledge_context(&cards);
+            Cow::Owned(format!("{base_sys}\n\n{ctx}"))
+        }
     };
     let input: Cow<'_, str> = if raw {
         Cow::Borrowed(prompt)
