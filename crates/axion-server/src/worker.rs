@@ -210,7 +210,8 @@ const STOP_SEQUENCES: &[&str] = &[
 ];
 
 fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<usize>) {
-    let formatted = handle.tpl.format_multi_turn(&job.messages);
+    let augmented = axion_core::augment_messages_with_kb(&job.messages);
+    let formatted = handle.tpl.format_multi_turn(&augmented);
     let prompt_ids = handle.model.tokenizer().encode(&formatted);
     if prompt_ids.is_empty() {
         let _ = send_sse_event(

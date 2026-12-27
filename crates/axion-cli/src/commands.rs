@@ -239,7 +239,8 @@ fn fit_history_prompt(
 ) -> String {
     let budget = model.max_seq_len.saturating_sub(16);
     loop {
-        let formatted = tpl.format_multi_turn(history);
+        let augmented = axion_core::augment_messages_with_kb(history);
+        let formatted = tpl.format_multi_turn(&augmented);
         let token_len = model.tokenizer.encode(&formatted).len();
         if token_len <= budget || history.len() <= 2 {
             return formatted;

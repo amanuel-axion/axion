@@ -200,6 +200,50 @@ pub fn format_knowledge_context(cards: &[&KnowledgeCard]) -> String {
     out
 }
 
+
+/// Build an augmented message list with relevant `rust_kb` or `knowledge_kb` context
+/// injected into the system message based on the latest user turn.
+#[must_use]
+pub fn augment_messages_with_kb(messages: &[crate::template::ChatMessage]) -> Vec<crate::template::ChatMessage> {
+    use crate::router::{route_prompt, Intent};
+    use crate::rust_kb::{format_rust_context, retrieve_rust_patterns};
+    use crate::template::{ChatMessage, ChatRole};
+
+    let last_user = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == ChatRole::User)
+        .map_or("", |m| m.content.as_str());
+    if last_user.is_empty() {
+        return messages.to_vec();
+    }
+
+    let extra = if route_prompt(last_user).intent == Intent::Code {
+        let pats = retrieve_rust_patterns(last_user, 2);
+        format_rust_context(&pats)
+    } else {
+        let cards = retrieve_knowledge_cards(last_user, 2);
+        format_knowledge_context(&cards)
+    };
+    if extra.is_empty() {
+        return messages.to_vec();
+    }
+
+    let mut out = messages.to_vec();
+    if let Some(sys) = out.iter_mut().find(|m| m.role == ChatRole::System) {
+        sys.content = format!("{}\n\n{extra}", sys.content);
+    } else {
+        out.insert(
+            0,
+            ChatMessage {
+                role: ChatRole::System,
+                content: extra,
+            },
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +262,18 @@ mod tests {
         let ctx = format_knowledge_context(&cmos);
         assert!(ctx.contains("P = C * V^2 * f"));
         assert!(ctx.contains("<tool>cmos"));
+    }
+
+    #[test]
+    fn augments_messages_without_duplicating_history() {
+        use crate::template::{ChatMessage, ChatRole};
+        let msgs = vec![
+            ChatMessage { role: ChatRole::System, content: "Be concise.".into() },
+            ChatMessage { role: ChatRole::User, content: "Explain CMOS dynamic power".into() },
+        ];
+        let aug = augment_messages_with_kb(&msgs);
+        assert_eq!(aug.len(), 2);
+        assert!(aug.first().is_some_and(|m| m.content.contains("P = C * V^2 * f")));
+        assert!(!msgs[0].content.contains("P = C * V^2 * f"));
     }
 }
