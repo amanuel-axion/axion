@@ -684,6 +684,126 @@ pub fn cmd_run(
                 }
                 (total_tok, total_elapsed, last_stop)
             }
+        } else if let Some(c_code) = axion_core::c_verify::extract_c_block(draft_trimmed) {
+            const MAX_C_PASSES: usize = 4;
+            let trace_path = axion_core::trace::default_trace_path();
+            let model_label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            let res1 = crate::c_loop::verify_c_snippet(&c_code, 15);
+            if res1.is_clean() {
+                let verdict = axion_core::c_verify::format_c_feedback(&res1);
+                writeln!(out, "{verdict}")?;
+                writeln!(out, "{draft_trimmed}")?;
+                let elapsed_ms = u64::try_from(e1.as_millis()).unwrap_or(u64::MAX);
+                let trace = axion_core::trace::VerifiedTrace {
+                    kind: "c_verify",
+                    model: model_label,
+                    prompt,
+                    response: draft_trimmed,
+                    verdict: &verdict,
+                    elapsed_ms,
+                };
+                let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                out.flush()?;
+                (g1, e1, s1)
+            } else {
+                let repair_sys = "You are a senior C17 compiler and ASan/UBSan repair assistant. Fix every warning, error, leak, and banned API. Check allocations for NULL and set pointers to NULL after free. Output ONLY one ```c code block.";
+                let mut total_tok = g1;
+                let mut total_elapsed = e1;
+                let mut last_stop = s1;
+                let mut last_code = c_code;
+                let mut last_draft = draft_trimmed.to_string();
+                let mut last_feedback = axion_core::c_verify::format_c_feedback(&res1);
+                writeln!(out, "{last_feedback}")?;
+                out.flush()?;
+
+                for pass in 2..=MAX_C_PASSES {
+                    writeln!(
+                        out,
+                        "[verify: running pass {pass}/{MAX_C_PASSES} to repair C snippet ({total_tok} tok so far in {:.2}s)...]",
+                        total_elapsed.as_secs_f64()
+                    )?;
+                    out.flush()?;
+                    let verify_user = format!(
+                        "Task: {prompt}\n\nFailing draft:\n{last_draft}\n\n{last_feedback}\nKeep the exact function name and signature. Output ONLY one ```c code block."
+                    );
+                    let verify_input = tpl.format_single_turn(repair_sys, &verify_user);
+                    session.reset();
+                    cached_ids.clear();
+                    let mut repair_bytes = Vec::new();
+                    let (gp, ep, stop) = {
+                        let mut repair_stream = Utf8StreamWriter::new(&mut repair_bytes);
+                        generate(
+                            &model,
+                            &mut session,
+                            &mut repair_stream,
+                            &verify_input,
+                            max_tokens.min(260),
+                            sampler,
+                            &mut rng_state,
+                            &mut cached_ids,
+                            false,
+                        )?
+                    };
+                    total_tok += gp;
+                    total_elapsed += ep;
+                    last_stop = stop;
+                    let repair_text = String::from_utf8_lossy(&repair_bytes);
+                    let repair_trimmed = repair_text.trim();
+                    writeln!(out, "{repair_trimmed}")?;
+                    out.flush()?;
+
+                    if let Some(repaired_code) =
+                        axion_core::c_verify::extract_c_block(repair_trimmed)
+                    {
+                        let res = crate::c_loop::verify_c_snippet(&repaired_code, 15);
+                        if res.is_clean() {
+                            let verdict = axion_core::c_verify::format_c_feedback(&res);
+                            writeln!(out, "{verdict} (pass {pass})")?;
+                            let elapsed_ms =
+                                u64::try_from(total_elapsed.as_millis()).unwrap_or(u64::MAX);
+                            let trace = axion_core::trace::VerifiedTrace {
+                                kind: "c_verify_repaired",
+                                model: model_label,
+                                prompt,
+                                response: repair_trimmed,
+                                verdict: &verdict,
+                                elapsed_ms,
+                            };
+                            let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                            out.flush()?;
+                            break;
+                        }
+                        let fb = axion_core::c_verify::format_c_feedback(&res);
+                        writeln!(out, "{fb}")?;
+                        out.flush()?;
+                        if repaired_code.trim() == last_code.trim() {
+                            writeln!(
+                                out,
+                                "[c-verify: FAIL] Model repeated identical failing code on pass {pass}; stopping retries."
+                            )?;
+                            out.flush()?;
+                            break;
+                        }
+                        last_code = repaired_code;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback = fb;
+                    } else {
+                        writeln!(
+                            out,
+                            "[c-verify: FAIL] No ```c block found in pass {pass} output."
+                        )?;
+                        out.flush()?;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback =
+                            "Your previous reply did not contain a ```c code block. Output ONLY one valid ```c code block."
+                                .to_string();
+                    }
+                }
+                (total_tok, total_elapsed, last_stop)
+            }
         } else {
             writeln!(out, "[verify: checking draft ({g1} tok in {:.2}s)...]", e1.as_secs_f64())?;
             out.flush()?;
@@ -891,10 +1011,11 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
     let out_path = std::path::Path::new(out);
     let stats = axion_core::trace::export_sft_dataset(&trace_path, out_path)?;
     println!(
-        "Exported {} SFT examples to {} (rust_kb: {}, knowledge_kb: {}, verified_traces: {})",
+        "Exported {} SFT examples to {} (rust_kb: {}, c_kb: {}, knowledge_kb: {}, verified_traces: {})",
         stats.total(),
         out_path.display(),
         stats.rust_patterns,
+        stats.c_patterns,
         stats.knowledge_cards,
         stats.verified_traces,
     );
