@@ -107,5 +107,8 @@ mod tests {
         assert!(qwen.ends_with("<|im_start|>assistant\n"));
     }
 }
+pub mod rust_kb;
 pub mod rust_verify;
 pub use rust_verify::{extract_rust_block, format_compiler_feedback, static_rust_audit, RustCheckResult};
+
+pub use rust_kb::{format_rust_context, retrieve_rust_patterns, RustLayer, RustPattern, RUST_PATTERNS};
