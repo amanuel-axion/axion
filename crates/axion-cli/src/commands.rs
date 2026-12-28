@@ -430,7 +430,7 @@ pub fn cmd_run(
         );
         let ctx = axion_core::format_asm_context(&asm_pats);
         Cow::Owned(format!(
-            "{system}\nUse GNU assembler syntax (AT&T for x86_64 with % registers, AAPCS64 for ARM64). Preserve callee-saved registers and emit vzeroupper after AVX2 ymm usage. Return only one complete ```asm code block with no extra prose.\n\n{ctx}"
+            "{system}\nUse GNU assembler syntax (AT&T for x86_64 with % registers, AAPCS64 for ARM64). Preserve callee-saved registers and emit vzeroupper after AVX2 ymm usage. Start immediately with ```asm and end with ```. No prose or explanations.\n\n{ctx}"
         ))
     } else if !raw && !zig_pats.is_empty() {
         let ids: Vec<&str> = zig_pats.iter().map(|p| p.id).collect();

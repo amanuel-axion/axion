@@ -127,10 +127,26 @@ fn audit_x86_64(lower: &str, issues: &mut Vec<String>) {
             }
         }
     }
-    let uses_ymm = (0..16).any(|i| contains_word(lower, &format!("ymm{i}")));
-    if uses_ymm && !contains_word(lower, "vzeroupper") {
+    let last_ymm_line = lower
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| (0..16).any(|i| contains_word(l, &format!("ymm{i}"))))
+        .map(|(idx, _)| idx)
+        .max();
+    if let Some(ymm_idx) = last_ymm_line {
+        let has_vzero_after = lower
+            .lines()
+            .enumerate()
+            .any(|(idx, l)| idx > ymm_idx && contains_word(l, "vzeroupper"));
+        if !has_vzero_after {
+            issues.push(
+                "AVX2 `ymm` registers used without `vzeroupper` AFTER the last `ymm` instruction (causes AVX-to-SSE transition penalty).".to_string(),
+            );
+        }
+    }
+    if contains_word(lower, "globl") && !contains_word(lower, "ret") && !contains_word(lower, "jmp") {
         issues.push(
-            "AVX2 `ymm` registers used without `vzeroupper` before returning (causes AVX-to-SSE transition penalty).".to_string(),
+            "Global `x86_64` function has no `ret` or tail-`jmp` terminator.".to_string(),
         );
     }
     if contains_word(lower, "call") {
@@ -158,6 +174,11 @@ fn audit_arm64(lower: &str, issues: &mut Vec<String>) {
                 "ARM64 callee-saved register (`x19`–`x29`) used without `stp`/`ldp` save and restore.".to_string(),
             );
         }
+    }
+    if contains_word(lower, "globl") && !contains_word(lower, "ret") && !contains_word(lower, "b") {
+        issues.push(
+            "Global ARM64 function has no `ret` terminator.".to_string(),
+        );
     }
 }
 

@@ -166,4 +166,16 @@ axion_sdot:
         let res = verify_asm_snippet(code, 15);
         assert!(res.is_clean(), "expected clean ARM64 sdot result, got: {res:?}");
     }
+
+    #[test]
+    fn all_16_asm_kb_patterns_assemble_with_gnu_as() {
+        for pat in axion_core::asm_kb::ASM_PATTERNS {
+            let res = verify_asm_snippet(pat.code, 15);
+            assert!(
+                res.is_clean(),
+                "asm_kb pattern `{}` failed real assembler: {res:?}",
+                pat.id
+            );
+        }
+    }
 }
