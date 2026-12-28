@@ -638,18 +638,47 @@ pub fn cmd_run(
             let verify_input = tpl.format_single_turn(&sys_prompt, &verify_user);
             session.reset();
             cached_ids.clear();
-            let mut stream = Utf8StreamWriter::new(&mut out);
-            let (g2, e2, stop) = generate(
-                &model,
-                &mut session,
-                &mut stream,
-                &verify_input,
-                max_tokens,
-                sampler,
-                &mut rng_state,
-                &mut cached_ids,
-                false,
-            )?;
+            let mut verify_bytes = Vec::new();
+            let (g2, e2, stop) = {
+                let mut stream = Utf8StreamWriter::new(&mut verify_bytes);
+                generate(
+                    &model,
+                    &mut session,
+                    &mut stream,
+                    &verify_input,
+                    max_tokens,
+                    sampler,
+                    &mut rng_state,
+                    &mut cached_ids,
+                    false,
+                )?
+            };
+            let verify_text = String::from_utf8_lossy(&verify_bytes);
+            let verify_trimmed = verify_text.trim();
+            writeln!(out, "{verify_trimmed}")?;
+            if let Some(py_code) = axion_core::py_verify::extract_py_block(verify_trimmed) {
+                let res = crate::py_loop::verify_py_snippet(&py_code, 15);
+                let verdict = axion_core::py_verify::format_py_feedback(&res);
+                writeln!(out, "{verdict}")?;
+                if res.is_clean() {
+                    let trace_path = axion_core::trace::default_trace_path();
+                    let model_label = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown");
+                    let elapsed_ms = u64::try_from((e1 + e2).as_millis()).unwrap_or(u64::MAX);
+                    let trace = axion_core::trace::VerifiedTrace {
+                        kind: "py_verify",
+                        model: model_label,
+                        prompt,
+                        response: verify_trimmed,
+                        verdict: &verdict,
+                        elapsed_ms,
+                    };
+                    let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                }
+            }
+            out.flush()?;
             (g1 + g2, e1 + e2, stop)
         } else if let Some(rust_code) = axion_core::rust_verify::extract_rust_block(draft_trimmed) {
             const MAX_RUST_PASSES: usize = 4;
@@ -794,7 +823,7 @@ pub fn cmd_run(
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let repair_sys = "You are a senior Python 3 repair assistant. Fix every syntax error, assertion failure, security ban, mutable default, bare except, and == None. Output ONLY one ```python code block.";
+                let repair_sys = "You are a senior Python 3 repair assistant. Fix every syntax error, assertion failure, missing container type annotation on empty locals (e.g. set[int], list[int]), security ban, mutable default, bare except, and == None. Output ONLY one ```python code block.";
                 let mut total_tok = g1;
                 let mut total_elapsed = e1;
                 let mut last_stop = s1;
