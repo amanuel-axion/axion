@@ -392,12 +392,29 @@ pub fn cmd_run(
         model.summary.chat_template.as_deref(),
     );
     let is_code_prompt = !raw && route_prompt(prompt).intent == axion_core::router::Intent::Code;
-    let rust_pats = if is_code_prompt {
+    let is_c = !raw && axion_core::c_kb::is_c_prompt(prompt);
+    let c_pats = if is_c {
+        axion_core::retrieve_c_patterns(prompt, 2)
+    } else {
+        Vec::new()
+    };
+    let rust_pats = if is_code_prompt && !is_c {
         axion_core::retrieve_rust_patterns(prompt, 2)
     } else {
         Vec::new()
     };
-    let sys_prompt = if raw {
+    let sys_prompt = if !raw && !c_pats.is_empty() {
+        let ids: Vec<&str> = c_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[c-kb: injected {} pattern(s): {}]",
+            c_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::format_c_context(&c_pats);
+        Cow::Owned(format!(
+            "{system}\nReturn only a single ```c code block with no extra prose.\n\n{ctx}"
+        ))
+    } else if raw {
         Cow::Borrowed(system)
     } else if !rust_pats.is_empty() {
         let ids: Vec<&str> = rust_pats.iter().map(|pat| pat.id).collect();

@@ -736,6 +736,31 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
+/// Heuristic check whether a coding prompt is specifically asking for C (not Rust).
+#[must_use]
+pub fn is_c_prompt(prompt: &str) -> bool {
+    const C_HINTS: &[&str] = &[
+        "c17", "c11", "c99", "gcc", "clang", "asan", "ubsan", "malloc", "calloc", "realloc",
+        "snprintf", "strtol", "posix", "eintr", "strview", "container_of", "offsetof",
+        "immintrin", "avx2", "aligned_alloc",
+    ];
+    let q = prompt.to_ascii_lowercase();
+    if contains_word(&q, "rust") || contains_word(&q, "cargo") || contains_word(&q, "rustc") {
+        return false;
+    }
+    if C_HINTS.iter().any(|kw| contains_word(&q, kw)) {
+        return true;
+    }
+    q.contains("in c ")
+        || q.ends_with("in c")
+        || q.contains("in c.")
+        || q.contains("in c,")
+        || q.contains("in c?")
+        || contains_word(&q, "c function")
+        || contains_word(&q, "c code")
+        || contains_word(&q, "c program")
+}
+
 /// Retrieve the top `top_k` most relevant verified C17 patterns for `query` in `<0.1 ms`.
 #[must_use]
 pub fn retrieve_c_patterns(query: &str, top_k: usize) -> Vec<&'static CPattern> {
