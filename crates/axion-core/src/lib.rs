@@ -127,3 +127,6 @@ pub use c_kb::{format_c_context, retrieve_c_patterns, CLayer, CPattern, C_PATTER
 
 pub mod cpp_verify;
 pub use cpp_verify::{extract_cpp_block, format_cpp_feedback, static_cpp_audit, CppCheckResult};
+
+pub mod cpp_kb;
+pub use cpp_kb::{format_cpp_context, is_cpp_prompt, retrieve_cpp_patterns, CppLayer, CppPattern, CPP_PATTERNS};

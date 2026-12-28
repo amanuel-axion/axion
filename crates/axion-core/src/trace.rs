@@ -81,6 +81,7 @@ pub fn append_trace(path: &Path, trace: &VerifiedTrace<'_>) -> io::Result<()> {
 pub struct SftExportStats {
     pub rust_patterns: usize,
     pub c_patterns: usize,
+    pub cpp_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -89,7 +90,7 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -153,6 +154,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
     let mut stats = SftExportStats {
         rust_patterns: 0,
         c_patterns: 0,
+        cpp_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -174,6 +176,16 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         let source = format!("c_kb:{}", pat.id);
         writeln!(out, "{}", format_sft_pair_jsonl(c_sys, &user, &assistant, &source))?;
         stats.c_patterns += 1;
+    }
+
+
+    let cpp_sys = "You are Axion's senior Modern C++20 engineer. Write strict, exception-free, leak-free C++20 with no raw new/delete, no legacy C malloc/strcpy/gets, no old-style casts, and no using namespace std;. Output only clean code in a single ```cpp block.";
+    for pat in crate::cpp_kb::CPP_PATTERNS {
+        let user = format!("Write safe, idiomatic Modern C++20 code for: {}.", pat.title);
+        let assistant = format!("```cpp\n{}\n```", pat.code);
+        let source = format!("cpp_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(cpp_sys, &user, &assistant, &source))?;
+        stats.cpp_patterns += 1;
     }
 
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
@@ -267,7 +279,8 @@ mod tests {
             assert_eq!(s.knowledge_cards, crate::knowledge_kb::KNOWLEDGE_CARDS.len());
             assert_eq!(s.verified_traces, 1);
             assert_eq!(s.c_patterns, crate::c_kb::C_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.cpp_patterns, crate::cpp_kb::CPP_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
