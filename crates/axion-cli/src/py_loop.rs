@@ -74,7 +74,9 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<(bool, Strin
 /// if installed on `PATH`, and executes the script when `assert ` is present.
 pub fn verify_py_snippet(code: &str, timeout_secs: u64) -> PyCheckResult {
     let static_issues = static_py_audit(code);
-    let has_tests = code.contains("assert ") || code.contains("unittest.main(");
+    let has_top_level_assert = code.lines().any(|line| line.starts_with("assert "));
+    let has_main_assert = code.contains("__main__") && code.contains("assert ");
+    let has_tests = has_top_level_assert || has_main_assert || code.contains("unittest.main(");
     let timeout = Duration::from_secs(timeout_secs.max(1));
 
     let ws = match TempPyWorkspace::new() {
@@ -228,5 +230,17 @@ assert dedup_preserve_order([]) == []
         let res = verify_py_snippet(code, 10);
         assert!(res.is_clean(), "expected strict dedup Python to pass, got: {res:?}");
         assert!(res.ran_tests);
+    }
+
+    #[test]
+    fn unexecuted_assert_inside_def_is_caught() {
+        let bad = r"
+def dedup_preserve_order(items: list[int]) -> list[int]:
+    assert dedup_preserve_order([3,1,2,1,3]) == [3,1,2]
+    return list(dict.fromkeys(items))
+";
+        let res = verify_py_snippet(bad, 10);
+        assert!(!res.is_clean(), "expected self-recursive assert inside def to fail");
+        assert!(!res.ran_tests, "should not report ran_tests for assert buried inside def");
     }
 }

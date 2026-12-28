@@ -95,6 +95,39 @@ fn has_mutable_default_arg(code: &str) -> bool {
 
 /// Statically audit Python code for security traps, mutable defaults, bare `except:`,
 /// `== None` / `!= None`, and hardcoded secrets.
+fn find_self_recursive_asserts(code: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let mut current_fn: Option<String> = None;
+    for raw in code.lines() {
+        let trimmed_end = raw.trim_end();
+        if trimmed_end.trim().is_empty() {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        let trimmed = trimmed_end.trim_start();
+        if indent == 0 {
+            if let Some(rest) = trimmed.strip_prefix("def ") {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                current_fn = if name.is_empty() { None } else { Some(name) };
+            } else {
+                current_fn = None;
+            }
+            continue;
+        }
+        if let Some(ref name) = current_fn {
+            if trimmed.starts_with("assert ") && trimmed.contains(&format!("{name}(")) {
+                findings.push(format!(
+                    "Self-recursive `assert` calling `{name}(` inside `def {name}` causes `RecursionError`; move the `assert` to module top level."
+                ));
+            }
+        }
+    }
+    findings
+}
+
 #[must_use]
 pub fn static_py_audit(code: &str) -> Vec<String> {
     let mut issues = Vec::new();
@@ -134,6 +167,7 @@ pub fn static_py_audit(code: &str) -> Vec<String> {
     if crate::systems::contains_secret_pattern(code) {
         issues.push("Possible hardcoded secret/token detected in Python snippet.".to_string());
     }
+    issues.extend(find_self_recursive_asserts(code));
     issues
 }
 
@@ -213,5 +247,16 @@ def safe_add(items: list[int] | None = None) -> list[int]:
     return list(items)
 ";
         assert_eq!(static_py_audit(good), Vec::<String>::new());
+    }
+
+    #[test]
+    fn catches_self_recursive_assert_inside_function() {
+        let bad = r"
+def dedup_preserve_order(items: list[int]) -> list[int]:
+    assert dedup_preserve_order([3,1,2,1,3]) == [3,1,2]
+    return list(dict.fromkeys(items))
+";
+        let issues = static_py_audit(bad);
+        assert!(issues.iter().any(|i| i.contains("RecursionError")));
     }
 }
