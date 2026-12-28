@@ -1362,3 +1362,19 @@ pub fn cmd_verify_zig(target: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Statically audit and assemble an `x86_64` or ARM64 assembly file or snippet.
+pub fn cmd_verify_asm(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::asm_verify::extract_asm_block(&source).unwrap_or(source);
+    let res = crate::asm_loop::verify_asm_snippet(&code, 15);
+    println!("{}", axion_core::asm_verify::format_asm_feedback(&res));
+    if !res.is_clean() {
+        bail!("Assembly verification failed");
+    }
+    Ok(())
+}
