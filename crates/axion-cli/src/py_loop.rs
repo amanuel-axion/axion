@@ -133,6 +133,24 @@ pub fn verify_py_snippet(code: &str, timeout_secs: u64) -> PyCheckResult {
         }
     }
 
+    // Optional mypy --strict check if installed
+    if let Ok((ok, out)) = run_with_timeout(
+        Command::new("mypy")
+            .arg("--strict")
+            .arg("--ignore-missing-imports")
+            .arg(&src_path),
+        timeout,
+    ) {
+        if !ok {
+            return PyCheckResult {
+                passed: false,
+                ran_tests: false,
+                static_issues,
+                diagnostics: out,
+            };
+        }
+    }
+
     // Optional runtime execution for assert/unittest snippets (skip if static security failed)
     if has_tests && static_issues.is_empty() {
         let mut run_cmd = Command::new("python3");
@@ -190,5 +208,25 @@ assert add(2, 3) == 5
 
         let bad_assert = "assert 1 == 2\n";
         assert!(!verify_py_snippet(bad_assert, 10).is_clean());
+    }
+
+    #[test]
+    fn dedup_preserve_order_with_strict_annotations_passes() {
+        let code = r"
+def dedup_preserve_order(items: list[int]) -> list[int]:
+    seen: set[int] = set()
+    result: list[int] = []
+    for item in items:
+        if item not in seen:
+            result.append(item)
+            seen.add(item)
+    return result
+
+assert dedup_preserve_order([3, 1, 2, 1, 3, 4]) == [3, 1, 2, 4]
+assert dedup_preserve_order([]) == []
+";
+        let res = verify_py_snippet(code, 10);
+        assert!(res.is_clean(), "expected strict dedup Python to pass, got: {res:?}");
+        assert!(res.ran_tests);
     }
 }
