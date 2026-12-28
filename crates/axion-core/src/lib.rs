@@ -145,3 +145,6 @@ pub use asm_kb::{format_asm_context, is_asm_prompt, retrieve_asm_patterns, AsmPa
 
 pub mod py_verify;
 pub use py_verify::{extract_py_block, format_py_feedback, static_py_audit, PyCheckResult};
+
+pub mod py_kb;
+pub use py_kb::{format_py_context, is_py_prompt, retrieve_py_patterns, PyLayer, PyPattern, PY_PATTERNS};
