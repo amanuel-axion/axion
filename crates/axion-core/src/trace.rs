@@ -83,6 +83,7 @@ pub struct SftExportStats {
     pub c_patterns: usize,
     pub cpp_patterns: usize,
     pub zig_patterns: usize,
+    pub asm_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -91,7 +92,7 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -157,6 +158,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         c_patterns: 0,
         cpp_patterns: 0,
         zig_patterns: 0,
+        asm_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -198,6 +200,16 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         let source = format!("zig_kb:{}", pat.id);
         writeln!(out, "{}", format_sft_pair_jsonl(zig_sys, &user, &assistant, &source))?;
         stats.zig_patterns += 1;
+    }
+
+
+    let asm_sys = "You are Axion's senior assembly engineer. Preserve callee-saved registers, maintain 16-byte stack alignment before calls, and emit vzeroupper after AVX2 ymm usage. Output only valid GNU assembly in a single ```asm block.";
+    for pat in crate::asm_kb::ASM_PATTERNS {
+        let user = format!("Write safe assembly for: {}.", pat.title);
+        let assistant = format!("```asm\n{}\n```", pat.code);
+        let source = format!("asm_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(asm_sys, &user, &assistant, &source))?;
+        stats.asm_patterns += 1;
     }
 
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
@@ -293,7 +305,8 @@ mod tests {
             assert_eq!(s.c_patterns, crate::c_kb::C_PATTERNS.len());
             assert_eq!(s.cpp_patterns, crate::cpp_kb::CPP_PATTERNS.len());
             assert_eq!(s.zig_patterns, crate::zig_kb::ZIG_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.asm_patterns, crate::asm_kb::ASM_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);

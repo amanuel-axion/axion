@@ -139,3 +139,6 @@ pub use zig_kb::{format_zig_context, is_zig_prompt, retrieve_zig_patterns, ZigLa
 
 pub mod asm_verify;
 pub use asm_verify::{detect_asm_arch, extract_asm_block, format_asm_feedback, static_asm_audit, AsmArch, AsmCheckResult};
+
+pub mod asm_kb;
+pub use asm_kb::{format_asm_context, is_asm_prompt, retrieve_asm_patterns, AsmPattern, ASM_PATTERNS};

@@ -235,7 +235,10 @@ pub fn augment_messages_with_kb(messages: &[crate::template::ChatMessage]) -> Ve
         return messages.to_vec();
     }
 
-    let extra = if crate::zig_kb::is_zig_prompt(last_user) {
+    let extra = if crate::asm_kb::is_asm_prompt(last_user) {
+        let pats = crate::asm_kb::retrieve_asm_patterns(last_user, 1);
+        crate::asm_kb::format_asm_context(&pats)
+    } else if crate::zig_kb::is_zig_prompt(last_user) {
         let pats = crate::zig_kb::retrieve_zig_patterns(last_user, 1);
         crate::zig_kb::format_zig_context(&pats)
     } else if crate::cpp_kb::is_cpp_prompt(last_user) {
