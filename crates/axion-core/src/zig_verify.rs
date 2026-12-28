@@ -112,6 +112,13 @@ pub fn static_zig_audit(code: &str) -> Vec<String> {
             ));
         }
     }
+    if (code.contains("1099511628211") || code.contains("14695981039346656037"))
+        && code.contains("*=")
+    {
+        issues.push(
+            "FNV-1a hash uses trapping `*=`; Zig ReleaseSafe panics on overflow. Use wrapping `*%=` instead.".to_string(),
+        );
+    }
     if crate::systems::contains_secret_pattern(code) {
         issues.push("Possible hardcoded secret/token detected in Zig snippet.".to_string());
     }
