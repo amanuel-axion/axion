@@ -236,7 +236,7 @@ pub fn augment_messages_with_kb(messages: &[crate::template::ChatMessage]) -> Ve
     }
 
     let extra = if crate::c_kb::is_c_prompt(last_user) {
-        let pats = crate::c_kb::retrieve_c_patterns(last_user, 2);
+        let pats = crate::c_kb::retrieve_c_patterns(last_user, 1);
         crate::c_kb::format_c_context(&pats)
     } else if route_prompt(last_user).intent == Intent::Code {
         let pats = retrieve_rust_patterns(last_user, 2);

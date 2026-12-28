@@ -394,7 +394,7 @@ pub fn cmd_run(
     let is_code_prompt = !raw && route_prompt(prompt).intent == axion_core::router::Intent::Code;
     let is_c = !raw && axion_core::c_kb::is_c_prompt(prompt);
     let c_pats = if is_c {
-        axion_core::retrieve_c_patterns(prompt, 2)
+        axion_core::retrieve_c_patterns(prompt, 1)
     } else {
         Vec::new()
     };
@@ -412,7 +412,7 @@ pub fn cmd_run(
         );
         let ctx = axion_core::format_c_context(&c_pats);
         Cow::Owned(format!(
-            "{system}\nReturn only a single ```c code block with no extra prose.\n\n{ctx}"
+            "{system}\nInclude required C17 standard headers (e.g. <stddef.h>, <stdint.h>, <stdlib.h>, <string.h>, <stdio.h>). Return only one complete ```c code block with no extra prose.\n\n{ctx}"
         ))
     } else if raw {
         Cow::Borrowed(system)
