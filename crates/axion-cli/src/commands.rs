@@ -424,7 +424,7 @@ pub fn cmd_run(
         );
         let ctx = axion_core::format_zig_context(&zig_pats);
         Cow::Owned(format!(
-            "{system}\nWrite safe Zig 0.17.1 with no @panic and no catch unreachable. Use explicit std.mem.Allocator with defer/errdefer, and wrapping ops (*%=, +%=, -%=) for hashes/checksums. Return only one complete ```zig code block with no extra prose.\n\n{ctx}"
+            "{system}\nWrite safe Zig 0.17.1. Only accept std.mem.Allocator if the task requires allocation (with defer/errdefer). Avoid @panic and catch unreachable. For wrapping multiplication use *%= (never *= % or *=). Return only one complete ```zig code block with no extra prose.\n\n{ctx}"
         ))
     } else if !raw && !cpp_pats.is_empty() {
         let ids: Vec<&str> = cpp_pats.iter().map(|p| p.id).collect();
