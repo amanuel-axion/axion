@@ -418,7 +418,7 @@ pub fn cmd_run(
         );
         let ctx = axion_core::format_cpp_context(&cpp_pats);
         Cow::Owned(format!(
-            "{system}\nInclude required C++20 headers (<span>, <string_view>, <vector>, <memory>, <optional>, <variant>, <array>, <atomic>, <bit>, <charconv>, <cstdint>, <limits>, <algorithm> as needed). No raw new/delete, no old-style casts, no using namespace std;. Return only one complete ```cpp code block with no extra prose.\n\n{ctx}"
+            "{system}\nInclude only the minimal C++20 headers actually used by the code. No raw new/delete, no old-style casts, no using namespace std;. Return only one complete ```cpp code block with no extra prose.\n\n{ctx}"
         ))
     } else if !raw && !c_pats.is_empty() {
         let ids: Vec<&str> = c_pats.iter().map(|p| p.id).collect();
