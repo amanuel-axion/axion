@@ -1054,3 +1054,19 @@ pub fn cmd_verify_c(target: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Statically audit, compile (`g++ -std=c++20 -Werror`), and ASan+UBSan-run a C++ file or snippet.
+pub fn cmd_verify_cpp(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::cpp_verify::extract_cpp_block(&source).unwrap_or(source);
+    let res = crate::cpp_loop::verify_cpp_snippet(&code, 20);
+    println!("{}", axion_core::cpp_verify::format_cpp_feedback(&res));
+    if !res.is_clean() {
+        bail!("C++ verification failed");
+    }
+    Ok(())
+}
