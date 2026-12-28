@@ -412,7 +412,7 @@ pub fn cmd_run(
         );
         let ctx = axion_core::format_c_context(&c_pats);
         Cow::Owned(format!(
-            "{system}\nInclude required C17 standard headers (e.g. <stddef.h>, <stdint.h>, <stdlib.h>, <string.h>, <stdio.h>). Return only one complete ```c code block with no extra prose.\n\n{ctx}"
+            "{system}\nInclude required C17 standard headers (<stddef.h>, <stdint.h>, <stdlib.h>, <string.h>, <stdio.h> as needed). Do NOT redefine standard macros like SIZE_MAX, INT32_MAX, INT32_MIN, NULL, or errno. Return only one complete ```c code block with no extra prose.\n\n{ctx}"
         ))
     } else if raw {
         Cow::Borrowed(system)
@@ -726,7 +726,7 @@ pub fn cmd_run(
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let repair_sys = "You are a senior C17 compiler and ASan/UBSan repair assistant. Fix every warning, error, leak, and banned API. Check allocations for NULL and set pointers to NULL after free. Output ONLY one ```c code block.";
+                let repair_sys = "You are a senior C17 compiler and ASan/UBSan repair assistant. Fix every warning, error, leak, and banned API. Check allocations for NULL, set pointers to NULL after free, and remove any redefinition of standard macros (SIZE_MAX, INT32_MAX, INT32_MIN, NULL, errno). Output ONLY one ```c code block.";
                 let mut total_tok = g1;
                 let mut total_elapsed = e1;
                 let mut last_stop = s1;
