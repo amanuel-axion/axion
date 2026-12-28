@@ -1208,3 +1208,19 @@ pub fn cmd_verify_cpp(target: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Statically audit and compile/test a Zig file or snippet.
+pub fn cmd_verify_zig(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::zig_verify::extract_zig_block(&source).unwrap_or(source);
+    let res = crate::zig_loop::verify_zig_snippet(&code, 30);
+    println!("{}", axion_core::zig_verify::format_zig_feedback(&res));
+    if !res.is_clean() {
+        bail!("Zig verification failed");
+    }
+    Ok(())
+}

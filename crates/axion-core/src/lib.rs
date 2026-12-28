@@ -130,3 +130,6 @@ pub use cpp_verify::{extract_cpp_block, format_cpp_feedback, static_cpp_audit, C
 
 pub mod cpp_kb;
 pub use cpp_kb::{format_cpp_context, is_cpp_prompt, retrieve_cpp_patterns, CppLayer, CppPattern, CPP_PATTERNS};
+
+pub mod zig_verify;
+pub use zig_verify::{extract_zig_block, format_zig_feedback, static_zig_audit, ZigCheckResult};
