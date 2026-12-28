@@ -823,7 +823,7 @@ pub fn cmd_run(
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let repair_sys = "You are a senior Python 3 repair assistant. Fix every syntax error, assertion failure, missing container type annotation on empty locals (e.g. set[int], list[int]), security ban, mutable default, bare except, and == None. Output ONLY one ```python code block.";
+                let repair_sys = "You are a senior Python 3 repair assistant. Fix every syntax error, assertion failure, missing container type annotation on empty locals (e.g. set[int], list[int]), security ban, mutable default, bare except, and == None. When order must be preserved, NEVER use list(set(...)); use list(dict.fromkeys(...)) or a seen loop. Output ONLY one ```python code block.";
                 let mut total_tok = g1;
                 let mut total_elapsed = e1;
                 let mut last_stop = s1;
@@ -893,7 +893,7 @@ pub fn cmd_run(
                         let fb = axion_core::py_verify::format_py_feedback(&res);
                         writeln!(out, "{fb}")?;
                         out.flush()?;
-                        if repaired_code.trim() == last_code.trim() {
+                        if norm_code_lines(&repaired_code) == norm_code_lines(&last_code) {
                             writeln!(
                                 out,
                                 "[py-verify: FAIL] Model repeated identical failing code on pass {pass}; stopping retries."
@@ -1684,6 +1684,14 @@ pub fn cmd_verify_asm(target: &str) -> Result<()> {
     Ok(())
 }
 
+fn norm_code_lines(code: &str) -> String {
+    code.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Statically audit, compile (`py_compile`), and run asserts on a Python file or snippet.
 pub fn cmd_verify_py(target: &str) -> Result<()> {
     let source = if std::path::Path::new(target).exists() {
@@ -1698,4 +1706,18 @@ pub fn cmd_verify_py(target: &str) -> Result<()> {
         bail!("Python verification failed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod py_norm_tests {
+    use super::norm_code_lines;
+
+    #[test]
+    fn norm_code_lines_ignores_blank_lines_and_keeps_indent() {
+        let a = "def f():\n    return 1\n\nassert f() == 1\n";
+        let b = "def f():\n\n    return 1  \n\n\nassert f() == 1";
+        let c = "def f():\n        return 1\nassert f() == 1";
+        assert_eq!(norm_code_lines(a), norm_code_lines(b));
+        assert_ne!(norm_code_lines(a), norm_code_lines(c));
+    }
 }
