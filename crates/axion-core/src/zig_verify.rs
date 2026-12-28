@@ -106,7 +106,7 @@ pub fn static_zig_audit(code: &str) -> Vec<String> {
     }
     let banned_c = ["c.gets(", "c.strcpy(", "c.strcat(", "c.sprintf(", "c.malloc(", "c.free("];
     for pat in banned_c {
-        if code.contains(pat) {
+        if contains_word(code, pat.trim_end_matches('(')) && code.contains(pat) {
             issues.push(format!(
                 "Banned legacy C call `{pat}` inside Zig; use `std.mem.Allocator` and Zig slices."
             ));

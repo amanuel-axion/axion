@@ -82,6 +82,7 @@ pub struct SftExportStats {
     pub rust_patterns: usize,
     pub c_patterns: usize,
     pub cpp_patterns: usize,
+    pub zig_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -90,7 +91,7 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -155,6 +156,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         rust_patterns: 0,
         c_patterns: 0,
         cpp_patterns: 0,
+        zig_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -186,6 +188,16 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         let source = format!("cpp_kb:{}", pat.id);
         writeln!(out, "{}", format_sft_pair_jsonl(cpp_sys, &user, &assistant, &source))?;
         stats.cpp_patterns += 1;
+    }
+
+
+    let zig_sys = "You are Axion's senior Zig 0.17.1 engineer. Write safe, leak-free Zig with explicit std.mem.Allocator, defer/errdefer, no @panic, and no catch unreachable. Output only clean code in a single ```zig block.";
+    for pat in crate::zig_kb::ZIG_PATTERNS {
+        let user = format!("Write safe, idiomatic Zig 0.17.1 code for: {}.", pat.title);
+        let assistant = format!("```zig\n{}\n```", pat.code);
+        let source = format!("zig_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(zig_sys, &user, &assistant, &source))?;
+        stats.zig_patterns += 1;
     }
 
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
@@ -280,7 +292,8 @@ mod tests {
             assert_eq!(s.verified_traces, 1);
             assert_eq!(s.c_patterns, crate::c_kb::C_PATTERNS.len());
             assert_eq!(s.cpp_patterns, crate::cpp_kb::CPP_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.zig_patterns, crate::zig_kb::ZIG_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
