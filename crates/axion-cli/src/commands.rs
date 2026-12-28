@@ -760,7 +760,7 @@ pub fn cmd_run(
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let repair_sys = "You are a senior Zig 0.17.1 compiler repair assistant. Fix every compiler/test error, memory leak, @panic, and catch unreachable. Output ONLY one ```zig code block.";
+                let repair_sys = "You are a senior Zig 0.17.1 compiler repair assistant. Fix every compiler/test error, memory leak, @panic, and catch unreachable. In Zig wrapping multiply is `*%=` (never `*= %` or `*=` for hashes), e.g. `h *%= 1099511628211;`. Output ONLY one ```zig code block.";
                 let mut total_tok = g1;
                 let mut total_elapsed = e1;
                 let mut last_stop = s1;

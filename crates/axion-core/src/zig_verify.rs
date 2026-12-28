@@ -66,19 +66,30 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
+fn strip_line_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    for line in code.lines() {
+        let kept = line.split("//").next().unwrap_or(line);
+        out.push_str(kept);
+        out.push('\n');
+    }
+    out
+}
+
 /// Statically audit Zig code for panic/undefined traps, hidden global allocators,
 /// missing `defer`/`errdefer`, banned `@cImport` C functions, and hardcoded secrets.
 #[must_use]
 pub fn static_zig_audit(code: &str) -> Vec<String> {
     let mut issues = Vec::new();
-    if code.contains("@panic(") {
+    let stripped = strip_line_comments(code);
+    if stripped.contains("@panic(") {
         issues.push("Banned `@panic(`; return an explicit error union (`!T`) instead.".to_string());
     }
-    if code.contains("catch unreachable") {
+    if stripped.contains("catch unreachable") {
         issues.push(
             "Banned `catch unreachable` (equivalent to `.unwrap()`); propagate with `try` or handle with `catch |err|`.".to_string(),
         );
-    } else if contains_word(code, "unreachable")
+    } else if contains_word(&stripped, "unreachable")
         && !code.contains("SAFETY:")
         && !code.contains("invariant:")
     {
@@ -86,37 +97,41 @@ pub fn static_zig_audit(code: &str) -> Vec<String> {
             "Found `unreachable` without a `// SAFETY:` or `// invariant:` explanation.".to_string(),
         );
     }
-    let has_main = code.contains("pub fn main(") || code.contains("fn main(");
+    let has_main = stripped.contains("pub fn main(") || stripped.contains("fn main(");
     if !has_main
-        && (code.contains("std.heap.page_allocator")
-            || code.contains("GeneralPurposeAllocator"))
+        && (stripped.contains("std.heap.page_allocator")
+            || stripped.contains("GeneralPurposeAllocator"))
     {
         issues.push(
             "Library code should accept `allocator: std.mem.Allocator` explicitly instead of creating `page_allocator` or `GeneralPurposeAllocator`.".to_string(),
         );
     }
-    let has_alloc_call = code.contains(".alloc(")
-        || code.contains(".create(")
-        || code.contains(".dupe(")
-        || code.contains(".dupeZ(");
-    if has_alloc_call && !code.contains("defer ") && !code.contains("errdefer ") {
+    let has_alloc_call = stripped.contains(".alloc(")
+        || stripped.contains(".create(")
+        || stripped.contains(".dupe(")
+        || stripped.contains(".dupeZ(");
+    if has_alloc_call && !stripped.contains("defer ") && !stripped.contains("errdefer ") {
         issues.push(
             "Allocation detected without `defer` or `errdefer` cleanup.".to_string(),
         );
     }
     let banned_c = ["c.gets(", "c.strcpy(", "c.strcat(", "c.sprintf(", "c.malloc(", "c.free("];
     for pat in banned_c {
-        if contains_word(code, pat.trim_end_matches('(')) && code.contains(pat) {
+        if contains_word(&stripped, pat.trim_end_matches('(')) && stripped.contains(pat) {
             issues.push(format!(
                 "Banned legacy C call `{pat}` inside Zig; use `std.mem.Allocator` and Zig slices."
             ));
         }
     }
-    if (code.contains("1099511628211") || code.contains("14695981039346656037"))
-        && code.contains("*=")
+    if stripped.contains("*= %") {
+        issues.push(
+            "Invalid operator `*= %`: in Zig, `%` goes BEFORE `=`. Replace `*= %` with `*%=` (e.g. `h *%= 1099511628211;`).".to_string(),
+        );
+    } else if (stripped.contains("1099511628211") || stripped.contains("14695981039346656037"))
+        && stripped.contains("*=")
     {
         issues.push(
-            "FNV-1a hash uses trapping `*=`; Zig ReleaseSafe panics on overflow. Use wrapping `*%=` instead.".to_string(),
+            "FNV-1a hash uses trapping `*=`; Zig ReleaseSafe panics on overflow. Replace `*=` with `*%=` (e.g. `h *%= 1099511628211;`).".to_string(),
         );
     }
     if crate::systems::contains_secret_pattern(code) {
@@ -194,5 +209,27 @@ pub fn dup(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
 }
 "#;
         assert_eq!(static_zig_audit(good), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ignores_comments_and_catches_fnv_mul_typos() {
+        let commented = r"
+// no catch unreachable or @panic() here
+pub fn fnv1a64(data: []const u8) u64 {
+    var h: u64 = 14695981039346656037;
+    for (data) |byte| {
+        h ^= byte;
+        h *%= 1099511628211;
+    }
+    return h;
+}
+";
+        assert_eq!(static_zig_audit(commented), Vec::<String>::new());
+
+        let typo = commented.replace("*%=", "*= %");
+        assert!(static_zig_audit(&typo).iter().any(|i| i.contains("`*= %`")));
+
+        let trapping = commented.replace("*%=", "*=");
+        assert!(static_zig_audit(&trapping).iter().any(|i| i.contains("trapping `*=`")));
     }
 }
