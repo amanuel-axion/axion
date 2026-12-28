@@ -142,3 +142,6 @@ pub use asm_verify::{detect_asm_arch, extract_asm_block, format_asm_feedback, st
 
 pub mod asm_kb;
 pub use asm_kb::{format_asm_context, is_asm_prompt, retrieve_asm_patterns, AsmPattern, ASM_PATTERNS};
+
+pub mod py_verify;
+pub use py_verify::{extract_py_block, format_py_feedback, static_py_audit, PyCheckResult};

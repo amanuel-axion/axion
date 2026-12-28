@@ -4,6 +4,7 @@ mod output;
 mod c_loop;
 mod cpp_loop;
 mod asm_loop;
+mod py_loop;
 mod zig_loop;
 mod rust_loop;
 
@@ -80,6 +81,10 @@ enum Commands {
     },
     /// Statically audit and assemble (`x86_64` `as --64` / ARM64 `aarch64-linux-gnu-as`) an assembly snippet
     VerifyAsm {
+        target: String,
+    },
+    /// Statically audit, compile (`py_compile`), and run asserts on a Python file or snippet
+    VerifyPy {
         target: String,
     },
     /// Export curated KB patterns and verified traces as chat-format SFT JSONL
@@ -162,6 +167,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifyPy { target } => commands::cmd_verify_py(&target),
         Commands::ExportSft { out, traces } => commands::cmd_export_sft(&out, traces.as_deref()),
         Commands::Run {
             path,

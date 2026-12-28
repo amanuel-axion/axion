@@ -1516,3 +1516,19 @@ pub fn cmd_verify_asm(target: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Statically audit, compile (`py_compile`), and run asserts on a Python file or snippet.
+pub fn cmd_verify_py(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::py_verify::extract_py_block(&source).unwrap_or(source);
+    let res = crate::py_loop::verify_py_snippet(&code, 15);
+    println!("{}", axion_core::py_verify::format_py_feedback(&res));
+    if !res.is_clean() {
+        bail!("Python verification failed");
+    }
+    Ok(())
+}
