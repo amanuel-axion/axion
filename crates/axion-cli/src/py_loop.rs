@@ -70,6 +70,70 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<(bool, Strin
     }
 }
 
+const PY_AST_CHECK: &str = r#"
+import ast, sys
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as fh:
+    tree = ast.parse(fh.read(), filename=path)
+
+issues = []
+
+def is_mutable_default(node):
+    if isinstance(node, (ast.List, ast.Dict, ast.Set)):
+        return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "dict", "set"):
+        return True
+    return False
+
+with_open_ids = set()
+for node in ast.walk(tree):
+    if isinstance(node, ast.With) or isinstance(node, ast.AsyncWith):
+        for item in node.items:
+            if isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name) and item.context_expr.func.id == "open":
+                with_open_ids.add(id(item.context_expr))
+
+for node in ast.walk(tree):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for d in list(node.args.defaults) + [x for x in node.args.kw_defaults if x is not None]:
+            if is_mutable_default(d):
+                issues.append(f"AST line {node.lineno}: mutable default argument in `{node.name}` (use `None` sentinel).")
+        fname = node.name.lower()
+        preserves_order = ("order" in fname) or ("preserve" in fname)
+        for sub in node.body:
+            if isinstance(sub, ast.Assert):
+                for call in ast.walk(sub.test):
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == node.name:
+                        issues.append(f"AST line {sub.lineno}: self-recursive `assert` calling `{node.name}(` inside `def {node.name}` causes RecursionError.")
+        if preserves_order:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Attribute) and sub.func.attr == "sort":
+                        issues.append(f"AST line {sub.lineno}: `.sort()` inside `{node.name}` destroys original order; use `list(dict.fromkeys(...))`.")
+                    if isinstance(sub.func, ast.Name) and sub.func.id == "list" and len(sub.args) == 1:
+                        arg = sub.args[0]
+                        if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "set":
+                            issues.append(f"AST line {sub.lineno}: `list(set(...))` inside `{node.name}` destroys original order; use `list(dict.fromkeys(...))`.")
+    if isinstance(node, ast.AsyncFunctionDef):
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "sleep":
+                if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "time":
+                    issues.append(f"AST line {sub.lineno}: blocking `time.sleep()` inside `async def {node.name}`; use `await asyncio.sleep()`.")
+    if isinstance(node, ast.ExceptHandler):
+        if node.type is None:
+            issues.append(f"AST line {node.lineno}: bare `except:` catches SystemExit/KeyboardInterrupt.")
+        elif isinstance(node.type, ast.Name) and node.type.id == "Exception":
+            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                issues.append(f"AST line {node.lineno}: `except Exception: pass` silently swallows errors.")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+        if id(node) not in with_open_ids:
+            issues.append(f"AST line {node.lineno}: `open()` used outside a `with` context manager.")
+
+if issues:
+    for msg in issues:
+        print(msg, file=sys.stderr)
+    sys.exit(1)
+"#;
+
 /// Statically audits `code`, runs `python3 -m py_compile`, optionally runs `ruff`/`mypy`
 /// if installed on `PATH`, and executes the script when `assert ` is present.
 pub fn verify_py_snippet(code: &str, timeout_secs: u64) -> PyCheckResult {
@@ -104,6 +168,29 @@ pub fn verify_py_snippet(code: &str, timeout_secs: u64) -> PyCheckResult {
     let mut pyc = Command::new("python3");
     pyc.arg("-m").arg("py_compile").arg(&src_path);
     match run_with_timeout(&mut pyc, timeout) {
+        Ok((true, _)) => {}
+        Ok((false, stderr)) => {
+            return PyCheckResult {
+                passed: false,
+                ran_tests: false,
+                static_issues,
+                diagnostics: stderr,
+            };
+        }
+        Err(err_msg) => {
+            return PyCheckResult {
+                passed: false,
+                ran_tests: false,
+                static_issues,
+                diagnostics: err_msg,
+            };
+        }
+    }
+
+    // Built-in Python 3.14 AST structural check (zero external deps)
+    let mut ast_cmd = Command::new("python3");
+    ast_cmd.arg("-c").arg(PY_AST_CHECK).arg(&src_path);
+    match run_with_timeout(&mut ast_cmd, timeout) {
         Ok((true, _)) => {}
         Ok((false, stderr)) => {
             return PyCheckResult {
@@ -242,5 +329,59 @@ def dedup_preserve_order(items: list[int]) -> list[int]:
         let res = verify_py_snippet(bad, 10);
         assert!(!res.is_clean(), "expected self-recursive assert inside def to fail");
         assert!(!res.ran_tests, "should not report ran_tests for assert buried inside def");
+    }
+
+    #[test]
+    fn ast_catches_blocking_sleep_order_sort_and_typed_mutable_default() {
+        let bad_async = r"
+import time
+async def fetch() -> None:
+    time.sleep(1)
+";
+        let r1 = verify_py_snippet(bad_async, 10);
+        assert!(!r1.is_clean(), "expected time.sleep in async def to fail");
+        assert!(r1.diagnostics.contains("asyncio.sleep"));
+
+        let bad_sort = r"
+def dedup_preserve_order(items: list[int]) -> list[int]:
+    out = list(dict.fromkeys(items))
+    out.sort()
+    return out
+";
+        let r2 = verify_py_snippet(bad_sort, 10);
+        assert!(!r2.is_clean(), "expected .sort() in order-preserving fn to fail");
+        assert!(r2.diagnostics.contains("dict.fromkeys"));
+
+        let bad_default = r"
+def append_item(x: int, buf: list[int] = []) -> list[int]:
+    buf.append(x)
+    return buf
+";
+        let r3 = verify_py_snippet(bad_default, 10);
+        assert!(!r3.is_clean(), "expected typed mutable default to fail");
+        assert!(r3.diagnostics.contains("mutable default"));
+
+        let bad_open = r#"
+def read_all(p: str) -> str:
+    f = open(p, "r", encoding="utf-8")
+    return f.read()
+"#;
+        let r4 = verify_py_snippet(bad_open, 10);
+        assert!(!r4.is_clean(), "expected open() outside with to fail");
+        assert!(r4.diagnostics.contains("with"));
+    }
+
+    #[test]
+    fn all_py_kb_patterns_compile_and_pass_audit() {
+        let mut failed = Vec::new();
+        for pat in axion_core::py_kb::PY_PATTERNS {
+            let res = verify_py_snippet(pat.code, 10);
+            if !res.is_clean() {
+                failed.push(format!("{}: {res:?}", pat.id));
+            }
+        }
+        assert!(failed.is_empty(), "py_kb patterns failed verification:
+{}", failed.join("
+"));
     }
 }
