@@ -337,13 +337,7 @@ pub fn cmd_run(
     let path = cfg
         .resolve(if is_auto && resolved_target == "auto" { None } else { Some(&resolved_target) })
         .ok_or_else(|| anyhow::anyhow!("no model found for '{target}'"))?;
-        if axion_core::go_kb::is_go_prompt(prompt) {
-            let pats = axion_core::go_kb::retrieve_go_patterns(prompt, 1);
-            if !pats.is_empty() {
-                let ids: Vec<&str> = pats.iter().map(|p| p.id).collect();
-                eprintln!("[go-kb: injected {} pattern(s): {}]", ids.len(), ids.join(", "));
-            }
-        } else     if axion_engine::gguf::inspect_gguf_file(&path)
+    if axion_engine::gguf::inspect_gguf_file(&path)
         .is_ok_and(|info| info.architecture.eq_ignore_ascii_case("mamba2"))
     {
         let model = axion_engine::ssm::Mamba2Model::load(&path)?;
@@ -428,12 +422,29 @@ pub fn cmd_run(
     } else {
         Vec::new()
     };
-    let rust_pats = if is_code_prompt && !is_py && !is_asm && !is_zig && !is_cpp && !is_c {
+    let is_go = axion_core::go_kb::is_go_prompt(prompt);
+    let go_pats = if is_go && !is_py {
+        axion_core::go_kb::retrieve_go_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
+    let rust_pats = if is_code_prompt && !is_go && !is_py && !is_asm && !is_zig && !is_cpp && !is_c {
         axion_core::retrieve_rust_patterns(prompt, 2)
     } else {
         Vec::new()
     };
-    let sys_prompt = if !raw && !py_pats.is_empty() {
+    let sys_prompt = if !raw && !go_pats.is_empty() {
+        let ids: Vec<&str> = go_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[go-kb: injected {} pattern(s): {}]",
+            go_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::go_kb::format_go_context(&go_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe, idiomatic Go 1.26 (handle all errors explicitly with `if err != nil` and `%w`, import every package used including `sync/atomic`, pass `*sync.Mutex` by pointer, bound goroutines with `sync.WaitGroup`/`context.Context`). Start immediately with ```go and end with ```.\n\n{ctx}"
+        ))
+    } else if !raw && !py_pats.is_empty() {
         let ids: Vec<&str> = py_pats.iter().map(|p| p.id).collect();
         eprintln!(
             "[py-kb: injected {} pattern(s): {}]",
@@ -1731,7 +1742,7 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
     let out_path = std::path::Path::new(out);
     let stats = axion_core::trace::export_sft_dataset(&trace_path, out_path)?;
     println!(
-        "Exported {} SFT examples to {} (rust_kb: {}, c_kb: {}, cpp_kb: {}, zig_kb: {}, asm_kb: {}, py_kb: {}, knowledge_kb: {}, verified_traces: {})",
+        "Exported {} SFT examples to {} (rust_kb: {}, c_kb: {}, cpp_kb: {}, zig_kb: {}, asm_kb: {}, py_kb: {}, go_kb: {}, knowledge_kb: {}, verified_traces: {})",
         stats.total(),
         out_path.display(),
         stats.rust_patterns,
@@ -1740,6 +1751,7 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
         stats.zig_patterns,
         stats.asm_patterns,
         stats.py_patterns,
+        stats.go_patterns,
         stats.knowledge_cards,
         stats.verified_traces,
     );
