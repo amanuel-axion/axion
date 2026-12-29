@@ -271,6 +271,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         stats.js_patterns += 1;
     }
 
+    let swift_sys = "You are Axion's senior Swift 6 & Apple Systems engineer. Never use force-unwrap (!), try!, as!, or unjustified fatalError/@unchecked Sendable. Use guard let/if let, [weak self] in escaping closures, value types/actors, and zero-copy UnsafeBufferPointer FFI. Output only clean code in a single ```swift block.";
+    for pat in crate::swift_kb::SWIFT_PATTERNS {
+        let user = format!("Write clean, safe Swift 6 code for: {}.", pat.title);
+        let assistant = format!("```swift\n{}\n```", pat.code);
+        let source = format!("swift_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(swift_sys, &user, &assistant, &source))?;
+        stats.swift_patterns += 1;
+    }
+
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
     for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
         let user = format!(
@@ -370,7 +379,8 @@ mod tests {
             assert_eq!(s.sql_patterns, crate::sql_kb::SQL_PATTERNS.len());
             assert_eq!(s.ts_patterns, crate::ts_kb::TS_PATTERNS.len());
             assert_eq!(s.js_patterns, crate::js_kb::JS_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.swift_patterns, crate::swift_kb::SWIFT_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
