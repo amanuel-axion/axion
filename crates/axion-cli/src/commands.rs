@@ -840,7 +840,7 @@ pub fn cmd_run(
                 out.flush()?;
                 (g1, e1, s1)
             } else {
-                let repair_sys = "You are a senior Go 1.26 repair assistant. Fix every gofmt/go vet/race/security error, handle errors with if err != nil, pass *sync.Mutex by pointer, and bound goroutines with WaitGroup/context. Output ONLY one ```go code block.";
+                let repair_sys = "You are a senior Go 1.26 repair assistant. Fix every gofmt/go vet/race/security error (add any missing stdlib import such as \"sync/atomic\" on undefined errors), handle errors with if err != nil, pass *sync.Mutex by pointer, and bound goroutines with WaitGroup/context. Output ONLY one ```go code block.";
                 let mut total_tok = g1;
                 let mut total_elapsed = e1;
                 let mut last_stop = s1;

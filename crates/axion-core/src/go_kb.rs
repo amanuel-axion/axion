@@ -250,7 +250,7 @@ func PollUntilCancelled(ctx context.Context, interval time.Duration, tick func()
         id: "atomic_counter_lockfree",
         title: "Race-free counter using sync/atomic.Int64",
         layer: GoLayer::Concurrency,
-        keywords: &["atomic", "counter", "race", "lockfree", "int64"],
+        keywords: &["atomic", "sync/atomic", "atomic.int64", "counter", "increment", "race", "lockfree", "int64"],
         code: r#"package axioncheck
 
 import (
