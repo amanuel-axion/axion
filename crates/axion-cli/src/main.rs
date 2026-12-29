@@ -83,6 +83,22 @@ enum Commands {
         target: String,
     },
     /// Statically audit, syntax-check (`node --check`), and run `node:assert` tests on a JS file or snippet
+    /// Build or incrementally update a persistent `.axrag` index for a file or folder.
+    Index {
+        /// File or directory path to index.
+        path: String,
+    },
+    /// Query a `.axrag` index using Brain A (BM25 + Trigram) Reciprocal Rank Fusion.
+    Ask {
+        /// Natural-language or exact symbol query.
+        query: String,
+        /// Indexed project/file path (defaults to current directory `.`).
+        #[arg(long, default_value = ".")]
+        rag: String,
+        /// Maximum number of ranked chunks to return.
+        #[arg(long, default_value_t = 6)]
+        top_k: usize,
+    },
     VerifySh {
         /// Path to a `.sh`/`.ps1` file or inline shell snippet.
         target: String,
@@ -206,6 +222,8 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::Index { path } => commands::cmd_index_rag(&path),
+        Commands::Ask { query, rag, top_k } => commands::cmd_ask_rag(&query, &rag, top_k),
         Commands::VerifySh { target } => commands::cmd_verify_sh(&target),
         Commands::VerifyCs { target } => commands::cmd_verify_cs(&target),
         Commands::VerifyJava { target } => commands::cmd_verify_java(&target),

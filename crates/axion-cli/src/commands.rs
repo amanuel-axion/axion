@@ -3099,6 +3099,98 @@ pub fn cmd_verify_sh(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Build or incrementally update a persistent binary `.axrag` index for `target`.
+pub fn cmd_index_rag(target: &str) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    let root = std::path::Path::new(target);
+    if !root.exists() {
+        bail!("Path does not exist: {target}");
+    }
+    let idx_path = axion_core::rag::default_index_path(root);
+    let mut index = if idx_path.exists() {
+        axion_core::rag::RagIndex::load_binary(&idx_path)
+            .unwrap_or_else(|_| axion_core::rag::RagIndex::new(target))
+    } else {
+        axion_core::rag::RagIndex::new(target)
+    };
+    let stats = index.update_from_path(root);
+    index.save_binary(&idx_path)?;
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "Indexed `{}` in {:.2} ms -> {} (updated: {}, unchanged: {}, removed: {}, skipped_err: {}, compressed_pdf: {}, total_files: {}, total_chunks: {})",
+        target,
+        elapsed_ms,
+        idx_path.display(),
+        stats.indexed_files,
+        stats.skipped_unchanged,
+        stats.removed_files,
+        stats.skipped_errors,
+        stats.pdf_compressed_skipped,
+        stats.total_files,
+        stats.total_chunks
+    );
+    Ok(())
+}
+
+/// Query a persistent `.axrag` index with Brain A (BM25 + Trigram) RRF fusion.
+pub fn cmd_ask_rag(query: &str, rag_root: &str, top_k: usize) -> Result<()> {
+    let root = std::path::Path::new(rag_root);
+    let idx_path = axion_core::rag::default_index_path(root);
+    let load_t0 = std::time::Instant::now();
+    let index = if idx_path.exists() {
+        axion_core::rag::RagIndex::load_binary(&idx_path)?
+    } else {
+        let mut fresh = axion_core::rag::RagIndex::new(rag_root);
+        let _ = fresh.update_from_path(root);
+        fresh.save_binary(&idx_path)?;
+        fresh
+    };
+    let load_ms = load_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let search_t0 = std::time::Instant::now();
+    let hits = index.search(query, top_k.max(1));
+    let search_ms = search_t0.elapsed().as_secs_f64() * 1000.0;
+
+    if hits.is_empty() {
+        println!("{}", axion_core::rag::INSUFFICIENT_CONTEXT_REFUSAL);
+        return Ok(());
+    }
+
+    println!(
+        "[rag: {} hit(s) in {:.2} ms (load {:.2} ms, {} chunks)]",
+        hits.len(),
+        search_ms,
+        load_ms,
+        index.chunks.len()
+    );
+    for hit in &hits {
+        let sym = hit.chunk.symbol.as_deref().unwrap_or("");
+        if sym.is_empty() {
+            println!(
+                "#{rank} [{cit}] (rrf={score:.4}, bm25={bm25:.2}, tri={tri:.2})",
+                rank = hit.rank,
+                cit = hit.chunk.citation(),
+                score = hit.score,
+                bm25 = hit.bm25_score,
+                tri = hit.trigram_score
+            );
+        } else {
+            println!(
+                "#{rank} [{cit}] {sym} (rrf={score:.4}, bm25={bm25:.2}, tri={tri:.2})",
+                rank = hit.rank,
+                cit = hit.chunk.citation(),
+                score = hit.score,
+                bm25 = hit.bm25_score,
+                tri = hit.trigram_score
+            );
+        }
+        for line in hit.chunk.content.lines().take(3) {
+            println!("    {line}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
