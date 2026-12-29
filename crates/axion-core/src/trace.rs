@@ -86,6 +86,7 @@ pub struct SftExportStats {
     pub asm_patterns: usize,
     pub py_patterns: usize,
     pub go_patterns: usize,
+    pub sql_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -94,7 +95,7 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -163,6 +164,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         asm_patterns: 0,
         py_patterns: 0,
         go_patterns: 0,
+        sql_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -233,6 +235,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         let source = format!("go_kb:{}", pat.id);
         writeln!(out, "{}", format_sft_pair_jsonl(go_sys, &user, &assistant, &source))?;
         stats.go_patterns += 1;
+    }
+
+    let sql_sys = "You are Axion's senior SQL architect (PostgreSQL & SQLite). Avoid SELECT *, DROP TABLE, TRUNCATE, DELETE/UPDATE without WHERE, string interpolation, and CROSS JOIN. Prefer composite/covering indexes, CTEs, window functions, and parameterized queries. Output only clean SQL in a single ```sql block.";
+    for pat in crate::sql_kb::SQL_PATTERNS {
+        let user = format!("Write safe, optimized SQL for: {}.", pat.title);
+        let assistant = format!("```sql\n{}\n```", pat.code);
+        let source = format!("sql_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(sql_sys, &user, &assistant, &source))?;
+        stats.sql_patterns += 1;
     }
 
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
@@ -331,7 +342,8 @@ mod tests {
             assert_eq!(s.asm_patterns, crate::asm_kb::ASM_PATTERNS.len());
             assert_eq!(s.py_patterns, crate::py_kb::PY_PATTERNS.len());
             assert_eq!(s.go_patterns, crate::go_kb::GO_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.sql_patterns, crate::sql_kb::SQL_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);

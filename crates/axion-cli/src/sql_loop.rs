@@ -169,4 +169,16 @@ SELECT id, kind FROM events WHERE kind = 'click';
         assert!(!res.is_clean(), "expected missing table error");
         assert!(res.diagnostics.contains("no such table"));
     }
+
+    #[test]
+    fn all_sql_kb_patterns_execute_on_sqlite() {
+        let mut failed = Vec::new();
+        for pat in axion_core::sql_kb::SQL_PATTERNS {
+            let res = verify_sql_snippet(pat.code, 10);
+            if !res.is_clean() {
+                failed.push(format!("{}: {res:?}", pat.id));
+            }
+        }
+        assert!(failed.is_empty(), "sql_kb patterns failed verification:\n{}", failed.join("\n"));
+    }
 }

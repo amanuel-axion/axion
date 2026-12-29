@@ -241,6 +241,9 @@ pub fn augment_messages_with_kb(messages: &[crate::template::ChatMessage]) -> Ve
     } else if crate::py_kb::is_py_prompt(last_user) {
         let pats = crate::py_kb::retrieve_py_patterns(last_user, 1);
         crate::py_kb::format_py_context(&pats)
+    } else if crate::sql_kb::is_sql_prompt(last_user) {
+        let pats = crate::sql_kb::retrieve_sql_patterns(last_user, 1);
+        crate::sql_kb::format_sql_context(&pats)
     } else if crate::asm_kb::is_asm_prompt(last_user) {
         let pats = crate::asm_kb::retrieve_asm_patterns(last_user, 1);
         crate::asm_kb::format_asm_context(&pats)
