@@ -2738,6 +2738,22 @@ pub fn cmd_verify_java(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit (and build with `dotnet build` if installed) a C# file or snippet.
+pub fn cmd_verify_cs(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::cs_verify::extract_cs_block(&source).unwrap_or(source);
+    let res = crate::cs_loop::verify_cs_snippet(&code, 45);
+    println!("{}", axion_core::cs_verify::format_cs_feedback(&res));
+    if !res.is_clean() {
+        bail!("C# verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
