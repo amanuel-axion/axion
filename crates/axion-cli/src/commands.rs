@@ -440,13 +440,14 @@ pub fn cmd_run(
     } else {
         Vec::new()
     };
+    let is_swift = axion_core::swift_kb::is_swift_prompt(prompt);
     let is_js = axion_core::js_kb::is_js_prompt(prompt);
     let js_pats = if is_js && !is_ts && !is_py && !is_go && !is_sql {
         axion_core::js_kb::retrieve_js_patterns(prompt, 1)
     } else {
         Vec::new()
     };
-    let rust_pats = if is_code_prompt && !is_js && !is_ts && !is_sql && !is_go && !is_py && !is_asm && !is_zig && !is_cpp && !is_c {
+    let rust_pats = if is_code_prompt && !is_js && !is_swift && !is_ts && !is_sql && !is_go && !is_py && !is_asm && !is_zig && !is_cpp && !is_c {
         axion_core::retrieve_rust_patterns(prompt, 2)
     } else {
         Vec::new()
@@ -861,6 +862,126 @@ pub fn cmd_run(
                         last_draft = repair_trimmed.to_string();
                         last_feedback =
                             "Your previous reply did not contain a ```rust code block. Output ONLY one valid ```rust code block."
+                                .to_string();
+                    }
+                }
+                (total_tok, total_elapsed, last_stop)
+            }
+        } else if let Some(swift_code) = axion_core::swift_verify::extract_swift_block(draft_trimmed) {
+            const MAX_SWIFT_PASSES: usize = 4;
+            let trace_path = axion_core::trace::default_trace_path();
+            let model_label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            let res1 = crate::swift_loop::verify_swift_snippet(&swift_code, 20);
+            if res1.is_clean() {
+                let verdict = axion_core::swift_verify::format_swift_feedback(&res1);
+                writeln!(out, "{verdict}")?;
+                writeln!(out, "{draft_trimmed}")?;
+                let elapsed_ms = u64::try_from(e1.as_millis()).unwrap_or(u64::MAX);
+                let trace = axion_core::trace::VerifiedTrace {
+                    kind: "swift_verify",
+                    model: model_label,
+                    prompt,
+                    response: draft_trimmed,
+                    verdict: &verdict,
+                    elapsed_ms,
+                };
+                let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                out.flush()?;
+                (g1, e1, s1)
+            } else {
+                let repair_sys = "You are a senior Swift 6 repair assistant. Fix every force-unwrap (!), try!, as!, unjustified fatalError, missing [weak self], unjustified @unchecked Sendable, and syntax error. Output ONLY one ```swift code block.";
+                let mut total_tok = g1;
+                let mut total_elapsed = e1;
+                let mut last_stop = s1;
+                let mut last_code = swift_code;
+                let mut last_draft = draft_trimmed.to_string();
+                let mut last_feedback = axion_core::swift_verify::format_swift_feedback(&res1);
+                writeln!(out, "{last_feedback}")?;
+                out.flush()?;
+
+                for pass in 2..=MAX_SWIFT_PASSES {
+                    writeln!(
+                        out,
+                        "[verify: running pass {pass}/{MAX_SWIFT_PASSES} to repair Swift snippet ({total_tok} tok so far in {:.2}s)...]",
+                        total_elapsed.as_secs_f64()
+                    )?;
+                    out.flush()?;
+                    let verify_user = format!(
+                        "Task: {prompt}\n\nFailing draft:\n{last_draft}\n\n{last_feedback}\nOutput ONLY one ```swift code block."
+                    );
+                    let verify_input = tpl.format_single_turn(repair_sys, &verify_user);
+                    session.reset();
+                    cached_ids.clear();
+                    let mut repair_bytes = Vec::new();
+                    let (gp, ep, stop) = {
+                        let mut repair_stream = Utf8StreamWriter::new(&mut repair_bytes);
+                        generate(
+                            &model,
+                            &mut session,
+                            &mut repair_stream,
+                            &verify_input,
+                            max_tokens.min(240),
+                            sampler,
+                            &mut rng_state,
+                            &mut cached_ids,
+                            false,
+                        )?
+                    };
+                    total_tok += gp;
+                    total_elapsed += ep;
+                    last_stop = stop;
+                    let repair_text = String::from_utf8_lossy(&repair_bytes);
+                    let repair_trimmed = repair_text.trim();
+                    writeln!(out, "{repair_trimmed}")?;
+                    out.flush()?;
+
+                    if let Some(repaired_code) =
+                        axion_core::swift_verify::extract_swift_block(repair_trimmed)
+                    {
+                        let res = crate::swift_loop::verify_swift_snippet(&repaired_code, 20);
+                        if res.is_clean() {
+                            let verdict = axion_core::swift_verify::format_swift_feedback(&res);
+                            writeln!(out, "{verdict} (pass {pass})")?;
+                            let elapsed_ms =
+                                u64::try_from(total_elapsed.as_millis()).unwrap_or(u64::MAX);
+                            let trace = axion_core::trace::VerifiedTrace {
+                                kind: "swift_verify_repaired",
+                                model: model_label,
+                                prompt,
+                                response: repair_trimmed,
+                                verdict: &verdict,
+                                elapsed_ms,
+                            };
+                            let _ = axion_core::trace::append_trace(&trace_path, &trace);
+                            out.flush()?;
+                            break;
+                        }
+                        let fb = axion_core::swift_verify::format_swift_feedback(&res);
+                        writeln!(out, "{fb}")?;
+                        out.flush()?;
+                        if norm_code_lines(&repaired_code) == norm_code_lines(&last_code) {
+                            writeln!(
+                                out,
+                                "[swift-verify: FAIL] Model repeated identical failing code on pass {pass}; stopping retries."
+                            )?;
+                            out.flush()?;
+                            break;
+                        }
+                        last_code = repaired_code;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback = fb;
+                    } else {
+                        writeln!(
+                            out,
+                            "[swift-verify: FAIL] No ```swift block found in pass {pass} output."
+                        )?;
+                        out.flush()?;
+                        last_draft = repair_trimmed.to_string();
+                        last_feedback =
+                            "Your previous reply did not contain a ```swift code block. Output ONLY one valid ```swift code block."
                                 .to_string();
                     }
                 }
@@ -2153,7 +2274,7 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
     let out_path = std::path::Path::new(out);
     let stats = axion_core::trace::export_sft_dataset(&trace_path, out_path)?;
     println!(
-        "Exported {} SFT examples to {} (rust_kb: {}, c_kb: {}, cpp_kb: {}, zig_kb: {}, asm_kb: {}, py_kb: {}, go_kb: {}, sql_kb: {}, ts_kb: {}, js_kb: {}, knowledge_kb: {}, verified_traces: {})",
+        "Exported {} SFT examples to {} (rust_kb: {}, c_kb: {}, cpp_kb: {}, zig_kb: {}, asm_kb: {}, py_kb: {}, go_kb: {}, sql_kb: {}, ts_kb: {}, js_kb: {}, swift_kb: {}, knowledge_kb: {}, verified_traces: {})",
         stats.total(),
         out_path.display(),
         stats.rust_patterns,
@@ -2166,6 +2287,7 @@ pub fn cmd_export_sft(out: &str, traces: Option<&str>) -> Result<()> {
         stats.sql_patterns,
         stats.ts_patterns,
         stats.js_patterns,
+        stats.swift_patterns,
         stats.knowledge_cards,
         stats.verified_traces,
     );

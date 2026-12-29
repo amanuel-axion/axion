@@ -89,6 +89,7 @@ pub struct SftExportStats {
     pub sql_patterns: usize,
     pub ts_patterns: usize,
     pub js_patterns: usize,
+    pub swift_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -97,7 +98,8 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.js_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.js_patterns
+            + self.swift_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -169,6 +171,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         sql_patterns: 0,
         ts_patterns: 0,
         js_patterns: 0,
+        swift_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
