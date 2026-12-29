@@ -2170,6 +2170,22 @@ pub fn cmd_verify_ts(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit, syntax-check (`node --check`), and run `node:assert` tests on a JS file or snippet.
+pub fn cmd_verify_js(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::js_verify::extract_js_block(&source).unwrap_or(source);
+    let res = crate::js_loop::verify_js_snippet(&code, 10);
+    println!("{}", axion_core::js_verify::format_js_feedback(&res));
+    if !res.is_clean() {
+        bail!("JavaScript verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
