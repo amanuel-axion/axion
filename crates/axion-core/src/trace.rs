@@ -93,6 +93,7 @@ pub struct SftExportStats {
     pub kt_patterns: usize,
     pub java_patterns: usize,
     pub cs_patterns: usize,
+    pub sh_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -105,7 +106,8 @@ impl SftExportStats {
             + self.swift_patterns
             + self.kt_patterns
             + self.java_patterns
-            + self.cs_patterns + self.knowledge_cards + self.verified_traces
+            + self.cs_patterns
+            + self.sh_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -181,6 +183,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         kt_patterns: 0,
         java_patterns: 0,
         cs_patterns: 0,
+        sh_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -316,6 +319,19 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         stats.cs_patterns += 1;
     }
 
+    let sh_sys = "You are Axion's senior Bash & PowerShell OS automation engineer. Always include `set -euo pipefail` (Bash) or `$ErrorActionPreference = 'Stop'` (PowerShell). Quote all variables, never use `rm -rf /`, `curl | sh`, or `Invoke-Expression`. Prefer trap EXIT cleanup, flock, atomic mktemp+mv, and find -print0. Output only clean code in a single fenced block.";
+    for pat in crate::sh_kb::SH_PATTERNS {
+        let (lang, fence) = match pat.kind {
+            crate::sh_verify::ShellKind::Bash => ("Bash", "bash"),
+            crate::sh_verify::ShellKind::PowerShell => ("PowerShell", "powershell"),
+        };
+        let user = format!("Write clean, safe {lang} script for: {}.", pat.title);
+        let assistant = format!("```{fence}\n{}\n```", pat.code);
+        let source = format!("sh_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(sh_sys, &user, &assistant, &source))?;
+        stats.sh_patterns += 1;
+    }
+
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
     for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
         let user = format!(
@@ -419,7 +435,8 @@ mod tests {
             assert_eq!(s.kt_patterns, crate::kt_kb::KT_PATTERNS.len());
             assert_eq!(s.java_patterns, crate::java_kb::JAVA_PATTERNS.len());
             assert_eq!(s.cs_patterns, crate::cs_kb::CS_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.java_patterns + s.cs_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.sh_patterns, crate::sh_kb::SH_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.java_patterns + s.cs_patterns + s.sh_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);

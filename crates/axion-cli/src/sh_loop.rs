@@ -266,4 +266,18 @@ mod tests {
         assert!(!res.is_clean());
         assert_ne!(res.diagnostics, "");
     }
+
+    #[test]
+    fn all_bash_kb_patterns_pass_bash_n() {
+        for p in axion_core::sh_kb::SH_PATTERNS {
+            if p.kind == ShellKind::Bash {
+                let res = verify_sh_snippet(ShellKind::Bash, p.code, 15);
+                assert!(
+                    res.is_clean(),
+                    "Bash KB pattern `{}` failed bash -n: {res:?}",
+                    p.id
+                );
+            }
+        }
+    }
 }
