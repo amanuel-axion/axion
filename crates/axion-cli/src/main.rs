@@ -7,6 +7,7 @@ mod asm_loop;
 mod go_loop;
 mod sql_loop;
 mod js_loop;
+mod swift_loop;
 mod ts_loop;
 mod py_loop;
 mod zig_loop;
@@ -88,6 +89,10 @@ enum Commands {
         target: String,
     },
     /// Statically audit, syntax-check (`node --check`), and run `node:assert` tests on a JS file or snippet
+    VerifySwift {
+        /// Path to a `.swift` file or inline Swift snippet.
+        target: String,
+    },
     VerifyJs {
         /// Path to a `.js`/`.mjs` file or an inline JavaScript snippet
         target: String,
@@ -191,6 +196,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifySwift { target } => commands::cmd_verify_swift(&target),
         Commands::VerifyJs { target } => commands::cmd_verify_js(&target),
         Commands::VerifyTs { target } => commands::cmd_verify_ts(&target),
         Commands::VerifySql { target } => commands::cmd_verify_sql(&target),

@@ -150,6 +150,7 @@ pub mod sql_verify;
 pub mod ts_kb;
 pub mod js_kb;
 pub mod js_verify;
+pub mod swift_verify;
 pub mod ts_verify;
 pub mod py_verify;
 pub use py_verify::{extract_py_block, format_py_feedback, static_py_audit, PyCheckResult};

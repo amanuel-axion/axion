@@ -2324,6 +2324,22 @@ pub fn cmd_verify_js(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit (and type-check with `swiftc -strict-concurrency=complete` if installed) a Swift file or snippet.
+pub fn cmd_verify_swift(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::swift_verify::extract_swift_block(&source).unwrap_or(source);
+    let res = crate::swift_loop::verify_swift_snippet(&code, 20);
+    println!("{}", axion_core::swift_verify::format_swift_feedback(&res));
+    if !res.is_clean() {
+        bail!("Swift verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
