@@ -87,6 +87,7 @@ pub struct SftExportStats {
     pub py_patterns: usize,
     pub go_patterns: usize,
     pub sql_patterns: usize,
+    pub ts_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -95,7 +96,7 @@ impl SftExportStats {
     /// Total chat-SFT examples written.
     #[must_use]
     pub const fn total(self) -> usize {
-        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.knowledge_cards + self.verified_traces
+        self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -165,6 +166,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         py_patterns: 0,
         go_patterns: 0,
         sql_patterns: 0,
+        ts_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -244,6 +246,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         let source = format!("sql_kb:{}", pat.id);
         writeln!(out, "{}", format_sft_pair_jsonl(sql_sys, &user, &assistant, &source))?;
         stats.sql_patterns += 1;
+    }
+
+    let ts_sys = "You are Axion's senior TypeScript architect. Write strict TypeScript with zero `any`, `@ts-ignore`, non-null `!.`, `eval`, or `innerHTML`. Use `unknown` + type guards, discriminated unions, and branded types. Output only clean code in a single ```ts block.";
+    for pat in crate::ts_kb::TS_PATTERNS {
+        let user = format!("Write strict, idiomatic TypeScript code for: {}.", pat.title);
+        let assistant = format!("```ts\n{}\n```", pat.code);
+        let source = format!("ts_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(ts_sys, &user, &assistant, &source))?;
+        stats.ts_patterns += 1;
     }
 
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
@@ -343,7 +354,8 @@ mod tests {
             assert_eq!(s.py_patterns, crate::py_kb::PY_PATTERNS.len());
             assert_eq!(s.go_patterns, crate::go_kb::GO_PATTERNS.len());
             assert_eq!(s.sql_patterns, crate::sql_kb::SQL_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.ts_patterns, crate::ts_kb::TS_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);

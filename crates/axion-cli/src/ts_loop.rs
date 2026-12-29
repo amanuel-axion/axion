@@ -235,4 +235,16 @@ assert.strictEqual(1 + 1, 3);
         assert!(!res.is_clean(), "expected failing node:assert to fail");
         assert!(res.ran_tests);
     }
+
+    #[test]
+    fn all_ts_kb_patterns_pass_strict_tsc() {
+        let mut failed = Vec::new();
+        for pat in axion_core::ts_kb::TS_PATTERNS {
+            let res = verify_ts_snippet(pat.code, 20);
+            if !res.is_clean() {
+                failed.push(format!("{}: {res:?}", pat.id));
+            }
+        }
+        assert!(failed.is_empty(), "ts_kb patterns failed strict tsc:\n{}", failed.join("\n"));
+    }
 }
