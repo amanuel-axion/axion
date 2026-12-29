@@ -151,6 +151,7 @@ pub mod ts_kb;
 pub mod js_kb;
 pub mod js_verify;
 pub mod swift_verify;
+pub mod kt_verify;
 pub mod swift_kb;
 pub mod ts_verify;
 pub mod py_verify;

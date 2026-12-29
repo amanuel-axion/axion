@@ -2462,6 +2462,22 @@ pub fn cmd_verify_swift(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit (and compile with `kotlinc -Werror -nowarn` if installed) a Kotlin file or snippet.
+pub fn cmd_verify_kt(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::kt_verify::extract_kt_block(&source).unwrap_or(source);
+    let res = crate::kt_loop::verify_kt_snippet(&code, 30);
+    println!("{}", axion_core::kt_verify::format_kt_feedback(&res));
+    if !res.is_clean() {
+        bail!("Kotlin verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
