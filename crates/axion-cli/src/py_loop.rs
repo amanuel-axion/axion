@@ -108,7 +108,9 @@ for node in ast.walk(tree):
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call):
                     if isinstance(sub.func, ast.Attribute) and sub.func.attr == "sort":
-                        issues.append(f"AST line {sub.lineno}: `.sort()` inside `{node.name}` destroys original order; use `list(dict.fromkeys(...))`.")
+                        has_key = any(k.arg == "key" for k in sub.keywords)
+                        if not has_key:
+                            issues.append(f"AST line {sub.lineno}: bare `.sort()` inside `{node.name}` destroys original order; use `list(dict.fromkeys(...))`.")
                     if isinstance(sub.func, ast.Name) and sub.func.id == "list" and len(sub.args) == 1:
                         arg = sub.args[0]
                         if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "set":
@@ -383,5 +385,20 @@ def read_all(p: str) -> str:
         assert!(failed.is_empty(), "py_kb patterns failed verification:
 {}", failed.join("
 "));
+    }
+
+    #[test]
+    fn ast_allows_sort_with_key_when_assert_passes() {
+        let code = r"
+def dedup_preserve_order(items: list[int]) -> list[int]:
+    out = list(dict.fromkeys(items))
+    out.sort(key=lambda x: items.index(x))
+    return out
+
+assert dedup_preserve_order([3, 1, 2, 1, 3]) == [3, 1, 2]
+";
+        let res = verify_py_snippet(code, 10);
+        assert!(res.is_clean(), "expected sort(key=...) with passing assert to pass, got: {res:?}");
+        assert!(res.ran_tests);
     }
 }
