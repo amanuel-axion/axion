@@ -90,6 +90,7 @@ pub struct SftExportStats {
     pub ts_patterns: usize,
     pub js_patterns: usize,
     pub swift_patterns: usize,
+    pub kt_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -99,7 +100,8 @@ impl SftExportStats {
     #[must_use]
     pub const fn total(self) -> usize {
         self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.js_patterns
-            + self.swift_patterns + self.knowledge_cards + self.verified_traces
+            + self.swift_patterns
+            + self.kt_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -172,6 +174,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         ts_patterns: 0,
         js_patterns: 0,
         swift_patterns: 0,
+        kt_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -280,6 +283,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         stats.swift_patterns += 1;
     }
 
+    let kt_sys = "You are Axion's senior Kotlin 2.0+ & Android Systems engineer. Never use double-bang (!!), GlobalScope, or Runtime.getRuntime().exec(. Always rethrow CancellationException, use sealed interfaces/exhaustive when, @JvmInline value classes, and zero-copy direct ByteBuffer JNI bridges. Output only clean code in a single ```kotlin block.";
+    for pat in crate::kt_kb::KT_PATTERNS {
+        let user = format!("Write clean, safe Kotlin 2.0+ code for: {}.", pat.title);
+        let assistant = format!("```kotlin\n{}\n```", pat.code);
+        let source = format!("kt_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(kt_sys, &user, &assistant, &source))?;
+        stats.kt_patterns += 1;
+    }
+
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
     for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
         let user = format!(
@@ -380,7 +392,8 @@ mod tests {
             assert_eq!(s.ts_patterns, crate::ts_kb::TS_PATTERNS.len());
             assert_eq!(s.js_patterns, crate::js_kb::JS_PATTERNS.len());
             assert_eq!(s.swift_patterns, crate::swift_kb::SWIFT_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.kt_patterns, crate::kt_kb::KT_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
