@@ -28,7 +28,7 @@ pub struct PyPattern {
     pub code: &'static str,
 }
 
-/// Curated library of 20 verified Senior Python 3 patterns.
+/// Curated library of 35 verified Senior Python 3 patterns.
 pub const PY_PATTERNS: &[PyPattern] = &[
     // --- 1. Typing & Dataclasses ---
     PyPattern {
@@ -364,6 +364,209 @@ def fib(n: int) -> int:
         return n
     return fib(n - 1) + fib(n - 2)",
     },
+    // --- 6. Additional Senior Python 3.14 Patterns (15) ---
+    PyPattern {
+        id: "strenum_safe_choices",
+        title: "Type-safe string enum with StrEnum",
+        layer: PyLayer::TypingData,
+        keywords: &["enum", "strenum", "status", "choice", "literal"],
+        code: r"from enum import StrEnum
+
+class JobState(StrEnum):
+    PENDING = 'pending'
+    RUNNING = 'running'
+    DONE = 'done'
+
+def is_terminal(state: JobState) -> bool:
+    return state == JobState.DONE",
+    },
+    PyPattern {
+        id: "typeddict_payload_contract",
+        title: "TypedDict schema contract for JSON payloads",
+        layer: PyLayer::TypingData,
+        keywords: &["typeddict", "json", "schema", "dict", "contract", "payload"],
+        code: r#"from typing import TypedDict
+
+class MetricRow(TypedDict):
+    name: str
+    value: float
+    unit: str
+
+def format_metric(row: MetricRow) -> str:
+    return f"{row['name']}: {row['value']:.2f} {row['unit']}"
+"#,
+    },
+    PyPattern {
+        id: "counter_top_k_freq",
+        title: "O(n) frequency counting and top-k with collections.Counter",
+        layer: PyLayer::TypingData,
+        keywords: &["counter", "frequency", "top", "most_common", "count"],
+        code: r"from collections import Counter
+
+def top_k_tokens(tokens: list[str], k: int) -> list[tuple[str, int]]:
+    return Counter(tokens).most_common(k)",
+    },
+    PyPattern {
+        id: "batched_stream_chunks",
+        title: "Lazy fixed-size batching with itertools.batched",
+        layer: PyLayer::Generators,
+        keywords: &["batch", "batched", "chunk", "itertools", "stream", "iterator"],
+        code: r"from collections.abc import Iterable, Iterator
+from itertools import batched
+
+def chunk_items(items: Iterable[int], size: int) -> Iterator[tuple[int, ...]]:
+    return batched(items, size)",
+    },
+    PyPattern {
+        id: "bisect_left_sorted_lookup",
+        title: "O(log n) sorted boundary lookup with bisect_left",
+        layer: PyLayer::Generators,
+        keywords: &["bisect", "binary", "search", "sorted", "log"],
+        code: r"from bisect import bisect_left
+
+def index_of_sorted(values: list[int], target: int) -> int:
+    idx = bisect_left(values, target)
+    if idx < len(values) and values[idx] == target:
+        return idx
+    return -1",
+    },
+    PyPattern {
+        id: "heapq_nlargest_stream",
+        title: "Bounded top-k selection from an iterable using heapq.nlargest",
+        layer: PyLayer::Generators,
+        keywords: &["heapq", "nlargest", "topk", "priority", "heap"],
+        code: r"import heapq
+from collections.abc import Iterable
+
+def largest_k(values: Iterable[float], k: int) -> list[float]:
+    return heapq.nlargest(k, values)",
+    },
+    PyPattern {
+        id: "async_taskgroup_structured",
+        title: "Structured concurrency with asyncio.TaskGroup",
+        layer: PyLayer::Async,
+        keywords: &["asyncio", "taskgroup", "structured", "concurrent", "tasks"],
+        code: r"import asyncio
+
+async def fetch_all_squared(nums: list[int]) -> list[int]:
+    async def work(n: int) -> int:
+        await asyncio.sleep(0)
+        return n * n
+
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(work(n)) for n in nums]
+    return [t.result() for t in tasks]",
+    },
+    PyPattern {
+        id: "async_wait_for_timeout",
+        title: "Bounded async operation timeout with asyncio.wait_for",
+        layer: PyLayer::Async,
+        keywords: &["asyncio", "timeout", "wait_for", "cancel", "deadline"],
+        code: r"import asyncio
+from collections.abc import Awaitable
+
+async def with_timeout(coro: Awaitable[str], seconds: float) -> str | None:
+    try:
+        return await asyncio.wait_for(coro, timeout=seconds)
+    except TimeoutError:
+        return None",
+    },
+    PyPattern {
+        id: "async_queue_worker_pool",
+        title: "Bounded async producer-consumer queue worker",
+        layer: PyLayer::Async,
+        keywords: &["asyncio", "queue", "worker", "producer", "consumer"],
+        code: r"import asyncio
+
+async def drain_queue(q: asyncio.Queue[int]) -> int:
+    total = 0
+    while True:
+        item = await q.get()
+        try:
+            if item < 0:
+                return total
+            total += item
+        finally:
+            q.task_done()",
+    },
+    PyPattern {
+        id: "lru_cache_memoize",
+        title: "Memoized pure recursion with functools.lru_cache",
+        layer: PyLayer::Vectorized,
+        keywords: &["lru_cache", "cache", "memoize", "dp", "fibonacci"],
+        code: r"from functools import lru_cache
+
+@lru_cache(maxsize=1024)
+def fib(n: int) -> int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)",
+    },
+    PyPattern {
+        id: "decimal_exact_currency",
+        title: "Exact base-10 arithmetic with decimal.Decimal",
+        layer: PyLayer::Vectorized,
+        keywords: &["decimal", "money", "currency", "rounding", "float", "exact"],
+        code: r"from decimal import Decimal, ROUND_HALF_UP
+
+def apply_tax(amount: Decimal, rate: Decimal) -> Decimal:
+    total = amount * (Decimal('1') + rate)
+    return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)",
+    },
+    PyPattern {
+        id: "secrets_constant_time_compare",
+        title: "Constant-time token comparison with secrets.compare_digest",
+        layer: PyLayer::Safety,
+        keywords: &["secrets", "token", "hmac", "timing", "constant", "compare_digest"],
+        code: r"import secrets
+
+def verify_token(provided: str, expected: str) -> bool:
+    return secrets.compare_digest(provided, expected)",
+    },
+    PyPattern {
+        id: "path_traversal_guard",
+        title: "Directory traversal protection with Path.resolve and is_relative_to",
+        layer: PyLayer::Safety,
+        keywords: &["path", "pathlib", "traversal", "sandbox", "security", "resolve"],
+        code: r"from pathlib import Path
+
+def safe_child_path(base_dir: Path, user_rel: str) -> Path:
+    base = base_dir.resolve()
+    target = (base / user_rel).resolve()
+    if not target.is_relative_to(base):
+        raise ValueError('Path escapes base directory')
+    return target",
+    },
+    PyPattern {
+        id: "sqlite_parameterized_query",
+        title: "Parameterized sqlite3 query preventing SQL injection",
+        layer: PyLayer::Safety,
+        keywords: &["sqlite", "sqlite3", "sql", "query", "injection", "parameterized"],
+        code: r"import sqlite3
+
+def find_user_email(conn: sqlite3.Connection, user_id: int) -> str | None:
+    cur = conn.execute('SELECT email FROM users WHERE id = ?', (user_id,))
+    row = cur.fetchone()
+    return None if row is None else str(row[0])",
+    },
+    PyPattern {
+        id: "atomic_json_file_write",
+        title: "Atomic JSON file write via temp file and os.replace",
+        layer: PyLayer::Safety,
+        keywords: &["json", "atomic", "write", "replace", "temp", "durable"],
+        code: r"import json
+import os
+from pathlib import Path
+from typing import Any
+
+def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    with tmp.open('w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)",
+    },
 ];
 
 fn contains_word(haystack: &str, needle: &str) -> bool {
@@ -464,7 +667,7 @@ mod tests {
 
     #[test]
     fn all_py_library_patterns_pass_static_audit() {
-        assert_eq!(PY_PATTERNS.len(), 20);
+        assert_eq!(PY_PATTERNS.len(), 35);
         for pat in PY_PATTERNS {
             let issues = crate::py_verify::static_py_audit(pat.code);
             assert_eq!(

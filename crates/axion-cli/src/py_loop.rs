@@ -130,6 +130,14 @@ for node in ast.walk(tree):
         if id(node) not in with_open_ids:
             issues.append(f"AST line {node.lineno}: `open()` used outside a `with` context manager.")
 
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "execute":
+        if node.args and isinstance(node.args[0], ast.JoinedStr):
+            issues.append(f"AST line {node.lineno}: f-string passed to `.execute()` risks SQL injection; use parameterized `?` placeholders.")
+    if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare):
+        if len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq) and len(node.test.comparators) == 1:
+            if ast.dump(node.test.left) == ast.dump(node.test.comparators[0]):
+                issues.append(f"AST line {node.lineno}: tautological `assert x == x` always passes.")
+
 if issues:
     for msg in issues:
         print(msg, file=sys.stderr)
@@ -400,5 +408,24 @@ assert dedup_preserve_order([3, 1, 2, 1, 3]) == [3, 1, 2]
         let res = verify_py_snippet(code, 10);
         assert!(res.is_clean(), "expected sort(key=...) with passing assert to pass, got: {res:?}");
         assert!(res.ran_tests);
+    }
+
+    #[test]
+    fn ast_catches_sql_fstring_and_tautological_assert() {
+        let bad_sql = r#"
+import sqlite3
+def get_user(conn: sqlite3.Connection, uid: str) -> None:
+    conn.execute(f"SELECT * FROM users WHERE id = {uid}")
+"#;
+        let r1 = verify_py_snippet(bad_sql, 10);
+        assert!(!r1.is_clean(), "expected SQL f-string injection to fail");
+        assert!(r1.diagnostics.contains("SQL injection"));
+
+        let bad_assert = "x = 1
+assert x == x
+";
+        let r2 = verify_py_snippet(bad_assert, 10);
+        assert!(!r2.is_clean(), "expected tautological assert to fail");
+        assert!(r2.diagnostics.contains("tautological"));
     }
 }
