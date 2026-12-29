@@ -9,6 +9,7 @@ mod sql_loop;
 mod js_loop;
 mod swift_loop;
 mod kt_loop;
+mod java_loop;
 mod ts_loop;
 mod py_loop;
 mod zig_loop;
@@ -90,6 +91,10 @@ enum Commands {
         target: String,
     },
     /// Statically audit, syntax-check (`node --check`), and run `node:assert` tests on a JS file or snippet
+    VerifyJava {
+        /// Path to a `.java` file or inline Java snippet.
+        target: String,
+    },
     VerifyKt {
         /// Path to a `.kt` file or inline Kotlin snippet.
         target: String,
@@ -201,6 +206,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifyJava { target } => commands::cmd_verify_java(&target),
         Commands::VerifyKt { target } => commands::cmd_verify_kt(&target),
         Commands::VerifySwift { target } => commands::cmd_verify_swift(&target),
         Commands::VerifyJs { target } => commands::cmd_verify_js(&target),

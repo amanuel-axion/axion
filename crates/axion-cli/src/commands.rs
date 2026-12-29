@@ -2600,6 +2600,22 @@ pub fn cmd_verify_kt(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit (and compile/run with `javac -Xlint:all -Werror` + `java -ea` if installed) a Java file or snippet.
+pub fn cmd_verify_java(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::java_verify::extract_java_block(&source).unwrap_or(source);
+    let res = crate::java_loop::verify_java_snippet(&code, 30);
+    println!("{}", axion_core::java_verify::format_java_feedback(&res));
+    if !res.is_clean() {
+        bail!("Java verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
