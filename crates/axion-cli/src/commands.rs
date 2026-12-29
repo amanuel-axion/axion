@@ -1862,6 +1862,22 @@ pub fn cmd_verify_go(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit, execute in `sqlite3 :memory:`, and check `EXPLAIN QUERY PLAN` for a SQL file or snippet.
+pub fn cmd_verify_sql(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::sql_verify::extract_sql_block(&source).unwrap_or(source);
+    let res = crate::sql_loop::verify_sql_snippet(&code, 10);
+    println!("{}", axion_core::sql_verify::format_sql_feedback(&res));
+    if !res.is_clean() {
+        bail!("SQL verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;

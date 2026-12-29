@@ -5,6 +5,7 @@ mod c_loop;
 mod cpp_loop;
 mod asm_loop;
 mod go_loop;
+mod sql_loop;
 mod py_loop;
 mod zig_loop;
 mod rust_loop;
@@ -82,6 +83,11 @@ enum Commands {
     },
     /// Statically audit and assemble (`x86_64` `as --64` / ARM64 `aarch64-linux-gnu-as`) an assembly snippet
     VerifyAsm {
+        target: String,
+    },
+    /// Statically audit, execute (`sqlite3 :memory:`), and check query plans on a SQL file or snippet
+    VerifySql {
+        /// Path to a `.sql` file or an inline SQL snippet
         target: String,
     },
     /// Statically audit, vet (`go vet`), and run race tests (`go test -race`) on a Go file or snippet
@@ -173,6 +179,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifySql { target } => commands::cmd_verify_sql(&target),
         Commands::VerifyGo { target } => commands::cmd_verify_go(&target),
         Commands::VerifyPy { target } => commands::cmd_verify_py(&target),
         Commands::ExportSft { out, traces } => commands::cmd_export_sft(&out, traces.as_deref()),
