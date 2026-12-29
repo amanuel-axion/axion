@@ -451,12 +451,92 @@ pub fn cmd_run(
     } else {
         Vec::new()
     };
+    let sh_pats = if !raw && is_sh {
+        axion_core::sh_kb::retrieve_sh_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
+    let cs_pats = if !raw && is_cs {
+        axion_core::cs_kb::retrieve_cs_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
+    let java_pats = if !raw && is_java {
+        axion_core::java_kb::retrieve_java_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
+    let kt_pats = if !raw && is_kt {
+        axion_core::kt_kb::retrieve_kt_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
+    let swift_pats = if !raw && is_swift {
+        axion_core::swift_kb::retrieve_swift_patterns(prompt, 1)
+    } else {
+        Vec::new()
+    };
     let rust_pats = if is_code_prompt && !is_js && !is_swift && !is_kt && !is_java && !is_cs && !is_sh && !is_ts && !is_sql && !is_go && !is_py && !is_asm && !is_zig && !is_cpp && !is_c {
         axion_core::retrieve_rust_patterns(prompt, 2)
     } else {
         Vec::new()
     };
-    let sys_prompt = if !raw && !go_pats.is_empty() {
+    let sys_prompt = if !raw && !sh_pats.is_empty() {
+        let ids: Vec<&str> = sh_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[sh-kb: injected {} pattern(s): {}]",
+            sh_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::sh_kb::format_sh_context(&sh_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe Bash (`set -euo pipefail`, quoted variables, `trap EXIT`, never `rm -rf /` or `curl | sh`) or PowerShell (`$ErrorActionPreference = 'Stop'`, never `Invoke-Expression`). Output ONLY one fenced code block.\n\n{ctx}"
+        ))
+    } else if !raw && !cs_pats.is_empty() {
+        let ids: Vec<&str> = cs_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[cs-kb: injected {} pattern(s): {}]",
+            cs_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::cs_kb::format_cs_context(&cs_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe C# (.NET 8/9): zero `.Result`/`.Wait()`, zero `async void` outside event handlers, zero `!.`, use `Span<T>`, `readonly record struct`, `using var`, and `System.Threading.Channels`. Output ONLY one ```csharp block.\n\n{ctx}"
+        ))
+    } else if !raw && !java_pats.is_empty() {
+        let ids: Vec<&str> = java_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[java-kb: injected {} pattern(s): {}]",
+            java_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::java_kb::format_java_context(&java_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe Java 21+: zero raw `new Thread(`, zero empty `catch {{}}`, zero `return null;`, zero SQL string concatenation, use records, sealed interfaces, `try-with-resources`, and virtual threads. Output ONLY one ```java block.\n\n{ctx}"
+        ))
+    } else if !raw && !kt_pats.is_empty() {
+        let ids: Vec<&str> = kt_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[kt-kb: injected {} pattern(s): {}]",
+            kt_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::kt_kb::format_kt_context(&kt_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe Kotlin 2.0+: zero `!!`, zero `GlobalScope`, always rethrow `CancellationException`, use sealed interfaces/exhaustive `when`, `@JvmInline value class`, and direct `ByteBuffer` JNI. Output ONLY one ```kotlin block.\n\n{ctx}"
+        ))
+    } else if !raw && !swift_pats.is_empty() {
+        let ids: Vec<&str> = swift_pats.iter().map(|p| p.id).collect();
+        eprintln!(
+            "[swift-kb: injected {} pattern(s): {}]",
+            swift_pats.len(),
+            ids.join(", ")
+        );
+        let ctx = axion_core::swift_kb::format_swift_context(&swift_pats);
+        Cow::Owned(format!(
+            "{system}\nWrite safe Swift 6: zero force-unwrap (`!`), `try!`, `as!`, or unjustified `fatalError`/`@unchecked Sendable`; use `guard let`/`if let`, `[weak self]` in escaping closures, value types/actors, and zero-copy `UnsafeBufferPointer` FFI. Output ONLY one ```swift block.\n\n{ctx}"
+        ))
+    } else if !raw && !go_pats.is_empty() {
         let ids: Vec<&str> = go_pats.iter().map(|p| p.id).collect();
         eprintln!(
             "[go-kb: injected {} pattern(s): {}]",
