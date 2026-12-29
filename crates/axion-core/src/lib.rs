@@ -153,6 +153,7 @@ pub mod js_verify;
 pub mod swift_verify;
 pub mod kt_verify;
 pub mod java_verify;
+pub mod java_kb;
 pub mod kt_kb;
 pub mod swift_kb;
 pub mod ts_verify;

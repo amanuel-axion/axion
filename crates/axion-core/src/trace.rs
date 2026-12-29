@@ -91,6 +91,7 @@ pub struct SftExportStats {
     pub js_patterns: usize,
     pub swift_patterns: usize,
     pub kt_patterns: usize,
+    pub java_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -101,7 +102,8 @@ impl SftExportStats {
     pub const fn total(self) -> usize {
         self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.js_patterns
             + self.swift_patterns
-            + self.kt_patterns + self.knowledge_cards + self.verified_traces
+            + self.kt_patterns
+            + self.java_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -175,6 +177,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         js_patterns: 0,
         swift_patterns: 0,
         kt_patterns: 0,
+        java_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -292,6 +295,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         stats.kt_patterns += 1;
     }
 
+    let java_sys = "You are Axion's senior Java 21+ & JVM Systems engineer. Never use raw new Thread(, empty catch {}, return null;, SQL string concatenation, or Runtime.getRuntime().exec(. Use records, sealed interfaces, pattern-matching switch, try-with-resources, Executors.newVirtualThreadPerTaskExecutor(), FFM MemorySegment/ByteBuffer, and ConcurrentHashMap/LongAdder. Output only clean code in a single ```java block.";
+    for pat in crate::java_kb::JAVA_PATTERNS {
+        let user = format!("Write clean, safe Java 21+ code for: {}.", pat.title);
+        let assistant = format!("```java\n{}\n```", pat.code);
+        let source = format!("java_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(java_sys, &user, &assistant, &source))?;
+        stats.java_patterns += 1;
+    }
+
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
     for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
         let user = format!(
@@ -393,7 +405,8 @@ mod tests {
             assert_eq!(s.js_patterns, crate::js_kb::JS_PATTERNS.len());
             assert_eq!(s.swift_patterns, crate::swift_kb::SWIFT_PATTERNS.len());
             assert_eq!(s.kt_patterns, crate::kt_kb::KT_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.java_patterns, crate::java_kb::JAVA_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.java_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
