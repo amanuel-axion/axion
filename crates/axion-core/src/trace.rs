@@ -92,6 +92,7 @@ pub struct SftExportStats {
     pub swift_patterns: usize,
     pub kt_patterns: usize,
     pub java_patterns: usize,
+    pub cs_patterns: usize,
     pub knowledge_cards: usize,
     pub verified_traces: usize,
 }
@@ -103,7 +104,8 @@ impl SftExportStats {
         self.rust_patterns + self.c_patterns + self.cpp_patterns + self.zig_patterns + self.asm_patterns + self.py_patterns + self.go_patterns + self.sql_patterns + self.ts_patterns + self.js_patterns
             + self.swift_patterns
             + self.kt_patterns
-            + self.java_patterns + self.knowledge_cards + self.verified_traces
+            + self.java_patterns
+            + self.cs_patterns + self.knowledge_cards + self.verified_traces
     }
 }
 
@@ -178,6 +180,7 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         swift_patterns: 0,
         kt_patterns: 0,
         java_patterns: 0,
+        cs_patterns: 0,
         knowledge_cards: 0,
         verified_traces: 0,
     };
@@ -304,6 +307,15 @@ pub fn export_sft_dataset(trace_path: &Path, out_path: &Path) -> io::Result<SftE
         stats.java_patterns += 1;
     }
 
+    let cs_sys = "You are Axion's senior C# (.NET 8/9) engineer. Never use .Result/.Wait(), async void outside event handlers, null-forgiving !., BinaryFormatter, SQL interpolation, or undocumented unsafe blocks. Use Span<T>/ReadOnlySpan<T>, readonly record struct, using var/IAsyncDisposable, System.Threading.Channels, and [LibraryImport] Rust interop. Output only clean code in a single ```csharp block.";
+    for pat in crate::cs_kb::CS_PATTERNS {
+        let user = format!("Write clean, safe C# (.NET 8/9) code for: {}.", pat.title);
+        let assistant = format!("```csharp\n{}\n```", pat.code);
+        let source = format!("cs_kb:{}", pat.id);
+        writeln!(out, "{}", format_sft_pair_jsonl(cs_sys, &user, &assistant, &source))?;
+        stats.cs_patterns += 1;
+    }
+
     let kb_sys = "You are Axion's first-principles science, math, and systems engineer. Give the exact formula and deterministic Axion tool command.";
     for card in crate::knowledge_kb::KNOWLEDGE_CARDS {
         let user = format!(
@@ -406,7 +418,8 @@ mod tests {
             assert_eq!(s.swift_patterns, crate::swift_kb::SWIFT_PATTERNS.len());
             assert_eq!(s.kt_patterns, crate::kt_kb::KT_PATTERNS.len());
             assert_eq!(s.java_patterns, crate::java_kb::JAVA_PATTERNS.len());
-            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.java_patterns + s.knowledge_cards + 1);
+            assert_eq!(s.cs_patterns, crate::cs_kb::CS_PATTERNS.len());
+            assert_eq!(s.total(), s.rust_patterns + s.c_patterns + s.cpp_patterns + s.zig_patterns + s.asm_patterns + s.py_patterns + s.go_patterns + s.sql_patterns + s.ts_patterns + s.js_patterns + s.swift_patterns + s.kt_patterns + s.java_patterns + s.cs_patterns + s.knowledge_cards + 1);
         }
         let _ = std::fs::remove_file(&tpath);
         let _ = std::fs::remove_file(&opath);
