@@ -6,6 +6,7 @@ mod cpp_loop;
 mod asm_loop;
 mod go_loop;
 mod sql_loop;
+mod ts_loop;
 mod py_loop;
 mod zig_loop;
 mod rust_loop;
@@ -83,6 +84,11 @@ enum Commands {
     },
     /// Statically audit and assemble (`x86_64` `as --64` / ARM64 `aarch64-linux-gnu-as`) an assembly snippet
     VerifyAsm {
+        target: String,
+    },
+    /// Statically audit, type-check (`tsc --strict`), and run `node` tests on a TypeScript file or snippet
+    VerifyTs {
+        /// Path to a `.ts` file or an inline TypeScript snippet
         target: String,
     },
     /// Statically audit, execute (`sqlite3 :memory:`), and check query plans on a SQL file or snippet
@@ -179,6 +185,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifyTs { target } => commands::cmd_verify_ts(&target),
         Commands::VerifySql { target } => commands::cmd_verify_sql(&target),
         Commands::VerifyGo { target } => commands::cmd_verify_go(&target),
         Commands::VerifyPy { target } => commands::cmd_verify_py(&target),

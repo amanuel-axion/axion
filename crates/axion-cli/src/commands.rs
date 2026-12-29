@@ -2016,6 +2016,22 @@ pub fn cmd_verify_sql(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit, type-check (`tsc --strict`), and run `node` assertions on a TypeScript file or snippet.
+pub fn cmd_verify_ts(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::ts_verify::extract_ts_block(&source).unwrap_or(source);
+    let res = crate::ts_loop::verify_ts_snippet(&code, 20);
+    println!("{}", axion_core::ts_verify::format_ts_feedback(&res));
+    if !res.is_clean() {
+        bail!("TypeScript verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;

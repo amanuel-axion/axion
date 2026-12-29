@@ -147,6 +147,7 @@ pub mod go_kb;
 pub mod go_verify;
 pub mod sql_kb;
 pub mod sql_verify;
+pub mod ts_verify;
 pub mod py_verify;
 pub use py_verify::{extract_py_block, format_py_feedback, static_py_audit, PyCheckResult};
 
