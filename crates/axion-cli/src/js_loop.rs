@@ -176,4 +176,16 @@ assert.strictEqual(add(2, 3), 5);
         assert!(!res.is_clean());
         assert!(res.ran_tests);
     }
+
+    #[test]
+    fn all_js_kb_patterns_pass_node_check() {
+        let mut failed = Vec::new();
+        for pat in axion_core::js_kb::JS_PATTERNS {
+            let res = verify_js_snippet(pat.code, 10);
+            if !res.is_clean() {
+                failed.push(format!("{}: {res:?}", pat.id));
+            }
+        }
+        assert!(failed.is_empty(), "js_kb patterns failed node --check:\n{}", failed.join("\n"));
+    }
 }
