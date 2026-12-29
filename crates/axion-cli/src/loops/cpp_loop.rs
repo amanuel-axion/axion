@@ -70,9 +70,10 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<(bool, Strin
     }
 }
 
-/// Statically audits `code`, compiles with strict C++20 flags (`g++ -std=c++20 -O1 -Wall
-/// -Wextra -Werror -pedantic -Wshadow -Wconversion -Wnon-virtual-dtor -Wold-style-cast`),
-/// and runs with ASan+UBSan when `main(` is present.
+/// Statically audits, compiles (strict C++20), and optionally sanitizes a snippet.
+///
+/// Flags: `g++ -std=c++20 -O1 -Wall -Wextra -Werror -pedantic -Wshadow -Wconversion
+/// -Wnon-virtual-dtor -Wold-style-cast`, plus ASan+UBSan when `main(` is present.
 pub fn verify_cpp_snippet(code: &str, timeout_secs: u64) -> CppCheckResult {
     let static_issues = static_cpp_audit(code);
     let has_main = code.contains("main(");

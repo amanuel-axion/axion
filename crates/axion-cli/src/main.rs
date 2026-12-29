@@ -1,21 +1,11 @@
+mod loops;
+pub use loops::{
+    asm_loop, c_loop, cpp_loop, cs_loop, go_loop, java_loop, js_loop, kt_loop, py_loop,
+    rust_loop, sh_loop, sql_loop, swift_loop, ts_loop, zig_loop,
+};
 mod commands;
 mod config;
 mod output;
-mod c_loop;
-mod cpp_loop;
-mod asm_loop;
-mod go_loop;
-mod sql_loop;
-mod js_loop;
-mod swift_loop;
-mod kt_loop;
-mod java_loop;
-mod cs_loop;
-mod sh_loop;
-mod ts_loop;
-mod py_loop;
-mod zig_loop;
-mod rust_loop;
 
 use std::path::PathBuf;
 
