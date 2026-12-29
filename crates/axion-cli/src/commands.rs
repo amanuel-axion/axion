@@ -1708,6 +1708,22 @@ pub fn cmd_verify_py(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit, format-check (`gofmt -e`), vet (`go vet`), and race-test (`go test -race`) a Go file or snippet.
+pub fn cmd_verify_go(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let code = axion_core::go_verify::extract_go_block(&source).unwrap_or(source);
+    let res = crate::go_loop::verify_go_snippet(&code, 30);
+    println!("{}", axion_core::go_verify::format_go_feedback(&res));
+    if !res.is_clean() {
+        bail!("Go verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;
