@@ -267,7 +267,7 @@ impl RagIndex {
             }
         }
         let mut bm25_ranked: Vec<(usize, f64)> = bm25_scores.iter().map(|(&i, &s)| (i, s)).collect();
-        bm25_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        bm25_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         // 2. Trigram overlap scores
         let mut tri_hits: HashMap<usize, u32> = HashMap::new();
@@ -287,7 +287,15 @@ impl RagIndex {
             }
         }
         let mut tri_ranked: Vec<(usize, f64)> = tri_scores.iter().map(|(&i, &s)| (i, s)).collect();
-        tri_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        tri_ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| {
+                    let ba = bm25_scores.get(&a.0).copied().unwrap_or(0.0);
+                    let bb = bm25_scores.get(&b.0).copied().unwrap_or(0.0);
+                    bb.total_cmp(&ba)
+                })
+                .then_with(|| a.0.cmp(&b.0))
+        });
 
         // 3. Reciprocal Rank Fusion
         let mut fused: HashMap<usize, f64> = HashMap::new();
@@ -306,8 +314,18 @@ impl RagIndex {
             }
         }
 
+        let q_lower = query.trim().to_ascii_lowercase();
+        if q_lower.len() >= 3 {
+            for (doc_idx, score) in &mut fused {
+                if let Some(sym) = self.chunks.get(*doc_idx).and_then(|c| c.symbol.as_deref()) {
+                    if sym.to_ascii_lowercase().contains(&q_lower) {
+                        *score += 0.02;
+                    }
+                }
+            }
+        }
         let mut final_ranked: Vec<(usize, f64)> = fused.into_iter().collect();
-        final_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        final_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         final_ranked
             .into_iter()
             .take(limit)
