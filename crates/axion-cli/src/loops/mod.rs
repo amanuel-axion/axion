@@ -1,5 +1,6 @@
 //! Compiler, assembler, linter, database, and runtime verification loops for all 15 Pillar 5 languages.
 
+pub mod common;
 pub mod asm_loop;
 pub mod c_loop;
 pub mod cpp_loop;
