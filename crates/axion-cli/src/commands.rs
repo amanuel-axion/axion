@@ -2876,6 +2876,23 @@ pub fn cmd_verify_cs(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Statically audit and syntax-check (`bash -n`/optional `shellcheck` or `pwsh`) a shell script.
+pub fn cmd_verify_sh(target: &str) -> Result<()> {
+    let source = if std::path::Path::new(target).exists() {
+        std::fs::read_to_string(target)?
+    } else {
+        target.to_string()
+    };
+    let (kind, code) = axion_core::sh_verify::extract_sh_block(&source)
+        .unwrap_or_else(|| (axion_core::sh_verify::detect_shell_kind(&source), source));
+    let res = crate::sh_loop::verify_sh_snippet(kind, &code, 15);
+    println!("{}", axion_core::sh_verify::format_sh_feedback(&res));
+    if !res.is_clean() {
+        bail!("Shell verification failed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod py_norm_tests {
     use super::norm_code_lines;

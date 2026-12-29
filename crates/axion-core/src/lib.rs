@@ -154,6 +154,7 @@ pub mod swift_verify;
 pub mod kt_verify;
 pub mod java_verify;
 pub mod cs_verify;
+pub mod sh_verify;
 pub mod cs_kb;
 pub mod java_kb;
 pub mod kt_kb;

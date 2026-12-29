@@ -11,6 +11,7 @@ mod swift_loop;
 mod kt_loop;
 mod java_loop;
 mod cs_loop;
+mod sh_loop;
 mod ts_loop;
 mod py_loop;
 mod zig_loop;
@@ -92,6 +93,10 @@ enum Commands {
         target: String,
     },
     /// Statically audit, syntax-check (`node --check`), and run `node:assert` tests on a JS file or snippet
+    VerifySh {
+        /// Path to a `.sh`/`.ps1` file or inline shell snippet.
+        target: String,
+    },
     VerifyCs {
         /// Path to a `.cs` file or inline C# snippet.
         target: String,
@@ -211,6 +216,7 @@ fn main() -> Result<()> {
         Commands::VerifyCpp { target } => commands::cmd_verify_cpp(&target),
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
+        Commands::VerifySh { target } => commands::cmd_verify_sh(&target),
         Commands::VerifyCs { target } => commands::cmd_verify_cs(&target),
         Commands::VerifyJava { target } => commands::cmd_verify_java(&target),
         Commands::VerifyKt { target } => commands::cmd_verify_kt(&target),
