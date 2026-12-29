@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod knowledge_kb;
 pub mod languages;
 pub mod pillars;
+pub mod rag;
 pub mod reasoning;
 pub mod router;
 pub mod template;
