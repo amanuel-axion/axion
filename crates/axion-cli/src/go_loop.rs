@@ -294,4 +294,16 @@ func main() {
         let res = verify_go_snippet(bad, 30);
         assert!(!res.is_clean(), "expected go vet to catch printf mismatch");
     }
+
+    #[test]
+    fn all_go_kb_patterns_vet_and_build_cleanly() {
+        let mut failed = Vec::new();
+        for pat in axion_core::go_kb::GO_PATTERNS {
+            let res = verify_go_snippet(pat.code, 30);
+            if !res.is_clean() {
+                failed.push(format!("{}: {res:?}", pat.id));
+            }
+        }
+        assert!(failed.is_empty(), "go_kb patterns failed verification:\n{}", failed.join("\n"));
+    }
 }
