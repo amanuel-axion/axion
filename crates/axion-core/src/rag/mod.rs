@@ -6,6 +6,7 @@
 //! - `verify`: Strict `[path:start-end]` citation formatter and anti-hallucination guard.
 
 pub mod index;
+pub mod inflate;
 pub mod ingest;
 pub mod verify;
 

@@ -355,28 +355,78 @@ pub fn chunk_document(path: &str, text: &str, kind: ChunkKind, file_hash: u64) -
     }
 }
 
-/// Extracts uncompressed PDF literal text strings from `BT ... ET` blocks (`Tj`/`TJ` operators).
-///
-/// Returns `(extracted_text, saw_flate_stream)` so callers can report compressed PDFs honestly
-/// when built without a zlib decoder crate.
-pub fn extract_pdf_text(bytes: &[u8]) -> (String, bool) {
-    let raw = String::from_utf8_lossy(bytes);
-    let saw_flate = raw.contains("/FlateDecode");
-    let mut out = String::new();
+fn extract_bt_et(text: &str, out: &mut String) {
     let mut pos = 0usize;
-
-    while let Some(bt_rel) = raw[pos..].find("BT") {
+    while let Some(bt_rel) = text[pos..].find("BT") {
         let bt_start = pos + bt_rel + 2;
-        let Some(et_rel) = raw[bt_start..].find("ET") else {
+        let Some(et_rel) = text[bt_start..].find("ET") else {
             break;
         };
-        let block = &raw[bt_start..bt_start + et_rel];
-        extract_pdf_parens(block, &mut out);
+        let block = &text[bt_start..bt_start + et_rel];
+        extract_pdf_parens(block, out);
         out.push('\n');
         pos = bt_start + et_rel + 2;
     }
+}
 
-    (out.trim().to_string(), saw_flate)
+fn find_subslice(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|rel| from + rel)
+}
+
+/// Extracts PDF literal text strings from `BT ... ET` blocks (`Tj`/`TJ` operators),
+/// transparently inflating `/FlateDecode` zlib streams via our pure-Rust RFC 1950/1951 decoder.
+///
+/// Returns `(extracted_text, has_undecoded_flate_stream)`.
+pub fn extract_pdf_text(bytes: &[u8]) -> (String, bool) {
+    const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
+    let raw = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut saw_undecoded_flate = false;
+
+    extract_bt_et(&raw, &mut out);
+
+    let mut pos = 0usize;
+    while let Some(stream_pos) = find_subslice(bytes, b"stream", pos) {
+        let dict_start = stream_pos.saturating_sub(256);
+        let is_flate = find_subslice(&bytes[..stream_pos], b"/FlateDecode", dict_start).is_some();
+        let mut data_start = stream_pos + 6;
+        if bytes.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        if bytes.get(data_start) == Some(&b'\n') {
+            data_start += 1;
+        }
+        let Some(end_pos) = find_subslice(bytes, b"endstream", data_start) else {
+            if is_flate {
+                saw_undecoded_flate = true;
+            }
+            break;
+        };
+        let mut data_end = end_pos;
+        if data_end > data_start && bytes.get(data_end - 1) == Some(&b'\n') {
+            data_end -= 1;
+        }
+        if data_end > data_start && bytes.get(data_end - 1) == Some(&b'\r') {
+            data_end -= 1;
+        }
+        if is_flate {
+            if let Some(decoded) =
+                crate::rag::inflate::inflate_zlib(&bytes[data_start..data_end], MAX_STREAM_BYTES)
+            {
+                let decoded_text = String::from_utf8_lossy(&decoded);
+                extract_bt_et(&decoded_text, &mut out);
+            } else {
+                saw_undecoded_flate = true;
+            }
+        }
+        pos = end_pos + 9;
+    }
+
+    (out.trim().to_string(), saw_undecoded_flate)
 }
 
 fn extract_pdf_parens(block: &str, out: &mut String) {
