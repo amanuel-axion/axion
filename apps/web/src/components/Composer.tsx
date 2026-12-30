@@ -198,7 +198,7 @@ export function Composer({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".txt,.md,.csv,.json,.log,.rs,.py,.js,.ts,.tsx,.jsx,.html,.css,.toml,.yaml,.yml"
+            accept=".pdf,.docx,.txt,.md,.csv,.json,.log,.xml,.rs,.py,.js,.ts,.tsx,.jsx,.html,.css,.toml,.yaml,.yml,.c,.h,.cpp,.hpp,.cc,.zig,.asm,.s,.go,.java,.kt,.swift,.cs,.sql,.sh,.ps1"
             className="hidden"
             onChange={(e) => {
               void readFiles(e.target.files);

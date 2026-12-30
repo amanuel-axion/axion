@@ -235,9 +235,17 @@ export function App() {
 
   const handleSend = async () => {
     const prompt = input.trim();
-    if (!prompt || generating) return;
+    if ((!prompt && attachments.length === 0) || generating) return;
+    const filesToSend = attachments;
     setInput("");
-    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content: prompt };
+    setAttachments([]);
+    const attBlock = filesToSend
+      .map((f) => `[Attached file: ${f.name}]\n\`\`\`\n${f.content}\n\`\`\``)
+      .join("\n\n");
+    const effectivePrompt =
+      prompt || "Please summarize and answer based on the attached file(s).";
+    const fullContent = attBlock ? `${attBlock}\n\n${effectivePrompt}` : effectivePrompt;
+    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", content: fullContent };
     await runCompletion(activeSession.id, [...activeSession.messages, userMsg]);
   };
 
