@@ -8,7 +8,7 @@ pub const INSUFFICIENT_CONTEXT_REFUSAL: &str =
 
 /// Strict system instruction enforcing grounded `[path:start-end]` citations.
 pub const RAG_STRICT_SYSTEM_RULE: &str =
-    "Answer strictly using ONLY the provided indexed excerpts. Cite every factual claim with [path:start-end] exactly as shown. If the answer is not in the excerpts, reply exactly: \"Not found in the indexed files.\"";
+    "Answer strictly using ONLY the provided indexed excerpts. Cite every factual claim inline with [path:start-end] matching the excerpt header. Stop immediately after answering. Only if the excerpts do not contain the answer at all, reply solely: Not found in the indexed files.";
 
 /// Parsed inline citation reference such as `[src/main.rs:45-60]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +49,40 @@ pub fn format_rag_context(hits: &[SearchHit]) -> String {
         out.push('\n');
         out.push_str(&hit.chunk.content);
         out.push('\n');
+    }
+    out
+}
+
+/// Formats top retrieved RAG hits while capping the total character budget on line boundaries
+/// to keep CPU prefill latency bounded on small local models.
+pub fn format_rag_context_budgeted(hits: &[SearchHit], max_chars: usize) -> String {
+    if hits.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut out = String::from("Indexed excerpts (cite using [path:start-end]):\n");
+    for hit in hits {
+        let mut header = String::from("\n[");
+        header.push_str(&hit.chunk.citation());
+        header.push(']');
+        if let Some(ref sym) = hit.chunk.symbol {
+            header.push_str(" (");
+            header.push_str(sym);
+            header.push(')');
+        }
+        header.push('\n');
+        if out.len() + header.len() >= max_chars {
+            out.push_str("\n[... remaining excerpts omitted to fit context budget]\n");
+            break;
+        }
+        out.push_str(&header);
+        for line in hit.chunk.content.lines() {
+            if out.len() + line.len() + 1 > max_chars {
+                out.push_str("[... excerpt truncated to fit context budget]\n");
+                return out;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
     }
     out
 }
@@ -96,7 +130,7 @@ pub fn extract_citations(text: &str) -> Vec<CitationRef> {
 pub fn verify_rag_citations(answer: &str, retrieved: &[SearchHit]) -> RagAudit {
     if retrieved.is_empty() {
         return RagAudit {
-            is_grounded: answer.contains(INSUFFICIENT_CONTEXT_REFUSAL),
+            is_grounded: answer.to_ascii_lowercase().contains("not found in the indexed files"),
             insufficient_context: true,
             grounded_citations: Vec::new(),
             ungrounded_citations: extract_citations(answer),

@@ -3132,17 +3132,29 @@ pub fn cmd_index_rag(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Options for `axion ask` (retrieval-only or grounded generation with citation audit).
+pub struct AskRagOptions<'a> {
+    pub query: &'a str,
+    pub rag_root: &'a str,
+    pub top_k: usize,
+    pub model_alias: Option<&'a str>,
+    pub max_tokens: usize,
+    pub max_seq: usize,
+    pub max_ctx_chars: usize,
+    pub sampler: SamplerConfig,
+}
+
 /// Query a persistent `.axrag` index with Brain A (BM25 + Trigram) RRF fusion,
 /// optionally generating a grounded answer with citation verification.
-pub fn cmd_ask_rag(
-    query: &str,
-    rag_root: &str,
-    top_k: usize,
-    model_alias: Option<&str>,
-    max_tokens: usize,
-    max_seq: usize,
-    sampler: SamplerConfig,
-) -> Result<()> {
+pub fn cmd_ask_rag(opts: &AskRagOptions<'_>) -> Result<()> {
+    let query = opts.query;
+    let rag_root = opts.rag_root;
+    let top_k = opts.top_k;
+    let model_alias = opts.model_alias;
+    let max_tokens = opts.max_tokens;
+    let max_seq = opts.max_seq;
+    let max_ctx_chars = opts.max_ctx_chars;
+    let sampler = opts.sampler;
     let root = std::path::Path::new(rag_root);
     let idx_path = axion_core::rag::default_index_path(root);
     let load_t0 = std::time::Instant::now();
@@ -3208,7 +3220,7 @@ pub fn cmd_ask_rag(
     let path = cfg
         .resolve(Some(alias))
         .ok_or_else(|| anyhow::anyhow!("no model found for '{alias}'"))?;
-    let rag_ctx = axion_core::rag::format_rag_context(&hits);
+    let rag_ctx = axion_core::rag::format_rag_context_budgeted(&hits, max_ctx_chars);
     let user_prompt = format!("{rag_ctx}\nQuestion: {query}");
 
     let mut answer_bytes = Vec::new();
@@ -3299,7 +3311,7 @@ pub fn cmd_ask_rag(
     } else {
         println!("[rag-verify: WARN (0 inline [path:start-end] citations found)]");
     }
-    println!("[generated {generated} tokens in {gen_s:.2}s ({tps:.2} tok/s)]");
+    println!("[generated {generated} tokens in {gen_s:.2}s ({tps:.2} tok/s) | ctx={ctx_chars} chars]", ctx_chars = rag_ctx.len());
     Ok(())
 }
 

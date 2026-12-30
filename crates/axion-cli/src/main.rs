@@ -116,6 +116,9 @@ enum Commands {
         /// RNG seed when `--model` is provided.
         #[arg(long, default_value_t = 42)]
         seed: u64,
+        /// Maximum context characters injected from retrieved chunks (bounds CPU prefill time).
+        #[arg(long, default_value_t = 2400)]
+        max_ctx_chars: usize,
     },
     VerifySh {
         /// Path to a `.sh`/`.ps1` file or inline shell snippet.
@@ -251,13 +254,23 @@ fn main() -> Result<()> {
             temperature,
             top_p,
             seed,
+            max_ctx_chars,
         } => {
             let sampler = SamplerConfig {
                 temperature,
                 top_p,
                 seed,
             };
-            commands::cmd_ask_rag(&query, &rag, top_k, model.as_deref(), max_tokens, max_seq, sampler)
+            commands::cmd_ask_rag(&commands::AskRagOptions {
+                query: &query,
+                rag_root: &rag,
+                top_k,
+                model_alias: model.as_deref(),
+                max_tokens,
+                max_seq,
+                max_ctx_chars,
+                sampler,
+            })
         }
         Commands::VerifySh { target } => commands::cmd_verify_sh(&target),
         Commands::VerifyCs { target } => commands::cmd_verify_cs(&target),

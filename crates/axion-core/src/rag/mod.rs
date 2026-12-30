@@ -15,6 +15,6 @@ pub use ingest::{
     Chunk, ChunkKind, IngestReport,
 };
 pub use verify::{
-    extract_citations, format_rag_context, verify_rag_citations, CitationRef, RagAudit,
+    extract_citations, format_rag_context, format_rag_context_budgeted, verify_rag_citations, CitationRef, RagAudit,
     INSUFFICIENT_CONTEXT_REFUSAL, RAG_STRICT_SYSTEM_RULE,
 };
