@@ -307,8 +307,21 @@ impl RagIndex {
             *fused.entry(doc_idx).or_insert(0.0) += 0.65 / (RRF_K + (rank0 + 1) as f64);
         }
         if let Some(brain_b) = global_ranker {
-            for (rank0, (doc_idx, _)) in brain_b.rank(query, &self.chunks, pool).into_iter().enumerate() {
-                if doc_idx < self.chunks.len() {
+            // Re-rank Brain A's candidate pool (O(pool) instead of O(N)) when available,
+            // falling back to all chunks only if Brain A produced no candidates.
+            let cand_ids: Vec<usize> = if fused.is_empty() {
+                (0..self.chunks.len()).collect()
+            } else {
+                let mut ids: Vec<usize> = fused.keys().copied().collect();
+                ids.sort_unstable();
+                ids
+            };
+            let cand_chunks: Vec<Chunk> = cand_ids
+                .iter()
+                .filter_map(|&id| self.chunks.get(id).cloned())
+                .collect();
+            for (rank0, (local_idx, _)) in brain_b.rank(query, &cand_chunks, pool).into_iter().enumerate() {
+                if let Some(&doc_idx) = cand_ids.get(local_idx) {
                     *fused.entry(doc_idx).or_insert(0.0) += 0.85 / (RRF_K + (rank0 + 1) as f64);
                 }
             }
