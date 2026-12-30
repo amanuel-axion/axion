@@ -121,7 +121,7 @@ export function RagModal({ open, onClose, onAttach }: RagModalProps) {
               {stats.total_files} files · {stats.total_chunks} chunks · updated {stats.updated} · unchanged {stats.unchanged} · {stats.elapsed_ms.toFixed(1)} ms
               {stats.compressed_pdf > 0 && (
                 <div className="mt-1 text-amber-500">
-                  Note: {stats.compressed_pdf} compressed PDF(s) skipped (/FlateDecode not yet decoded).
+                  Note: {stats.compressed_pdf} compressed PDF(s) had undecoded stream(s) (unsupported filter or corrupt data).
                 </div>
               )}
             </div>
