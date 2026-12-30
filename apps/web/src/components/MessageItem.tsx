@@ -31,8 +31,34 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+function CitationChip({ citation }: { citation: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleClick = async () => {
+    try {
+      await navigator.clipboard.writeText(citation);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      title={`Copy citation ${citation}`}
+      className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--code-bg)] px-1.5 py-0.5 align-baseline font-mono text-[0.78em] text-[var(--fg-soft)] transition hover:border-[#10b981] hover:text-[var(--fg)]"
+    >
+      {copied && <Check className="h-2.5 w-2.5 text-[#10b981]" />}
+      <span>{citation}</span>
+    </button>
+  );
+}
+
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[[^\s\]]+:\d+(?:-\d+)?\])/g;
   const parts = text.split(pattern);
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -73,6 +99,10 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           {linkMatch[1]}
         </a>
       );
+    }
+    const citMatch = /^\[([^\s\]]+:\d+(?:-\d+)?)\]$/.exec(part);
+    if (citMatch) {
+      return <CitationChip key={key} citation={citMatch[1]} />;
     }
     return part;
   });
