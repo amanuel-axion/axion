@@ -531,6 +531,111 @@ fn read_str(data: &[u8], cur: &mut usize) -> std::io::Result<String> {
     })
 }
 
+
+/// Deterministic zero-dependency `GlobalRanker` scoring query-token coverage,
+/// tightest token-window proximity, and declaration signal.
+///
+/// Serves as a fast local Brain B ranker while keeping the `GlobalRanker` trait
+/// open for a future neural/Mamba-2 context scorer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProximityRanker;
+
+impl GlobalRanker for ProximityRanker {
+    fn rank(&self, query: &str, chunks: &[Chunk], limit: usize) -> Vec<(usize, f64)> {
+        if chunks.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut q_terms = tokenize(query);
+        q_terms.sort();
+        q_terms.dedup();
+        if q_terms.is_empty() {
+            return Vec::new();
+        }
+
+        let mut scored: Vec<(usize, f64)> = Vec::new();
+        let q_len = q_terms.len() as f64;
+
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let doc_tokens = tokenize(&chunk.content);
+            if doc_tokens.is_empty() {
+                continue;
+            }
+            let mut matched_positions: Vec<(usize, usize)> = Vec::new();
+            let mut found = vec![false; q_terms.len()];
+
+            for (pos, dtok) in doc_tokens.iter().enumerate() {
+                if let Some(ti) = q_terms.iter().position(|qt| qt == dtok) {
+                    found[ti] = true;
+                    matched_positions.push((pos, ti));
+                }
+            }
+
+            let cov_count = found.iter().filter(|&&f| f).count();
+            if cov_count == 0 {
+                continue;
+            }
+            let coverage = cov_count as f64 / q_len;
+
+            // Tightest window covering at least `cov_count` distinct matched query terms.
+            let proximity = if cov_count == 1 {
+                0.5
+            } else {
+                let mut counts = vec![0usize; q_terms.len()];
+                let mut have = 0usize;
+                let mut left = 0usize;
+                let mut best_span = usize::MAX;
+                for right in 0..matched_positions.len() {
+                    let (_, r_ti) = matched_positions[right];
+                    if counts[r_ti] == 0 {
+                        have += 1;
+                    }
+                    counts[r_ti] += 1;
+                    while have == cov_count && left <= right {
+                        let span = matched_positions[right].0 - matched_positions[left].0 + 1;
+                        if span < best_span {
+                            best_span = span;
+                        }
+                        let (_, l_ti) = matched_positions[left];
+                        counts[l_ti] -= 1;
+                        if counts[l_ti] == 0 {
+                            have -= 1;
+                        }
+                        left += 1;
+                    }
+                }
+                if best_span == usize::MAX {
+                    0.0
+                } else {
+                    1.0 / (best_span as f64 - cov_count as f64).max(0.0).mul_add(0.15, 1.0)
+                }
+            };
+
+            let def_bonus = chunk.symbol.as_deref().map_or(0.0, |sym| {
+                let s = sym.trim_start();
+                if s.starts_with("pub fn ")
+                    || s.starts_with("fn ")
+                    || s.starts_with("pub struct ")
+                    || s.starts_with("struct ")
+                    || s.starts_with("impl ")
+                    || s.starts_with("class ")
+                    || s.starts_with("def ")
+                {
+                    0.15
+                } else {
+                    0.0
+                }
+            });
+
+            let score = coverage.mul_add(0.65, proximity.mul_add(0.35, def_bonus));
+            scored.push((idx, score));
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(limit);
+        scored
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +683,38 @@ mod tests {
             assert_eq!(rhits[0].chunk.path, "docs/notes.md");
         }
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn proximity_ranker_prefers_tight_cooccurrence_and_declaration() {
+        let mut idx = RagIndex::new("demo");
+        idx.chunks = vec![
+            Chunk {
+                path: "scattered.rs".to_string(),
+                start_line: 1,
+                end_line: 20,
+                kind: ChunkKind::Code,
+                symbol: None,
+                content: "roofline_analyze alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron return".to_string(),
+                file_hash: 1,
+            },
+            Chunk {
+                path: "arch.rs".to_string(),
+                start_line: 208,
+                end_line: 241,
+                kind: ChunkKind::Code,
+                symbol: Some("pub fn roofline_analyze".to_string()),
+                content: "pub fn roofline_analyze(flops: f64) -> Option<RooflineReport> { return None; }".to_string(),
+                file_hash: 2,
+            },
+        ];
+        idx.rebuild_inverted();
+
+        let ranked = ProximityRanker.rank("roofline_analyze return", &idx.chunks, 2);
+        assert_eq!(ranked.first().map(|r| r.0), Some(1));
+        assert!(ranked[0].1 > ranked[1].1);
+
+        let hits = idx.search_with_global("roofline_analyze return", 2, Some(&ProximityRanker));
+        assert_eq!(hits.first().map(|h| h.chunk.path.as_str()), Some("arch.rs"));
     }
 }
