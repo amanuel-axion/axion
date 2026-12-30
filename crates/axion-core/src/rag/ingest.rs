@@ -377,6 +377,161 @@ fn find_subslice(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|rel| from + rel)
 }
 
+fn decode_ascii85(data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut group = [0u32; 5];
+    let mut count = 0usize;
+    let mut i = 0usize;
+
+    while i < data.len() {
+        let b = data[i];
+        i += 1;
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'~' {
+            if data.get(i) == Some(&b'>') {
+                break;
+            }
+            return None;
+        }
+        if b == b'z' {
+            if count != 0 {
+                return None;
+            }
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        if !(b'!'..=b'u').contains(&b) {
+            return None;
+        }
+        group[count] = u32::from(b - b'!');
+        count += 1;
+        if count == 5 {
+            let mut val = 0u64;
+            for &g in &group {
+                val = val * 85 + u64::from(g);
+            }
+            let v = u32::try_from(val).ok()?;
+            out.extend_from_slice(&v.to_be_bytes());
+            count = 0;
+        }
+    }
+    if count > 1 {
+        for g in group.iter_mut().skip(count) {
+            *g = 84;
+        }
+        let mut val = 0u64;
+        for &g in &group {
+            val = val * 85 + u64::from(g);
+        }
+        let v = u32::try_from(val).ok()?;
+        let bytes = v.to_be_bytes();
+        out.extend_from_slice(&bytes[..count - 1]);
+    }
+    Some(out)
+}
+
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim(), 16).ok()
+}
+
+fn parse_tounicode_cmap(stream: &str, map: &mut HashMap<u32, char>) {
+    let mut pos = 0usize;
+    while let Some(start_rel) = stream[pos..].find("beginbfchar") {
+        let start = pos + start_rel + "beginbfchar".len();
+        let Some(end_rel) = stream[start..].find("endbfchar") else {
+            break;
+        };
+        let block = &stream[start..start + end_rel];
+        let mut tokens = Vec::new();
+        let mut ti = 0usize;
+        while let Some(open_rel) = block[ti..].find('<') {
+            let open = ti + open_rel + 1;
+            let Some(close_rel) = block[open..].find('>') else {
+                break;
+            };
+            tokens.push(&block[open..open + close_rel]);
+            ti = open + close_rel + 1;
+        }
+        for pair in tokens.as_chunks::<2>().0 {
+            if let (Some(src), Some(dst)) = (parse_hex_u32(pair[0]), parse_hex_u32(pair[1])) {
+                if let Some(ch) = char::from_u32(dst) {
+                    map.insert(src, ch);
+                }
+            }
+        }
+        pos = start + end_rel + "endbfchar".len();
+    }
+
+    let mut rpos = 0usize;
+    while let Some(start_rel) = stream[rpos..].find("beginbfrange") {
+        let start = rpos + start_rel + "beginbfrange".len();
+        let Some(end_rel) = stream[start..].find("endbfrange") else {
+            break;
+        };
+        let block = &stream[start..start + end_rel];
+        let mut tokens = Vec::new();
+        let mut ti = 0usize;
+        while let Some(open_rel) = block[ti..].find('<') {
+            let open = ti + open_rel + 1;
+            let Some(close_rel) = block[open..].find('>') else {
+                break;
+            };
+            tokens.push(&block[open..open + close_rel]);
+            ti = open + close_rel + 1;
+        }
+        for triple in tokens.as_chunks::<3>().0 {
+            if let (Some(lo), Some(hi), Some(dst)) = (
+                parse_hex_u32(triple[0]),
+                parse_hex_u32(triple[1]),
+                parse_hex_u32(triple[2]),
+            ) {
+                let span = hi.saturating_sub(lo).min(512);
+                for offset in 0..=span {
+                    if let Some(ch) = char::from_u32(dst.saturating_add(offset)) {
+                        map.insert(lo.saturating_add(offset), ch);
+                    }
+                }
+            }
+        }
+        rpos = start + end_rel + "endbfrange".len();
+    }
+}
+
+fn extract_pdf_hex_strings(block: &str, cmap: &HashMap<u32, char>, out: &mut String) {
+    let mut pos = 0usize;
+    while let Some(open_rel) = block[pos..].find('<') {
+        let open = pos + open_rel + 1;
+        if block.as_bytes().get(open) == Some(&b'<') {
+            pos = open + 1;
+            continue;
+        }
+        let Some(close_rel) = block[open..].find('>') else {
+            break;
+        };
+        let hex: String = block[open..open + close_rel]
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if hex.len() >= 2 && hex.len().is_multiple_of(2) {
+            let step = if hex.len().is_multiple_of(4) && !cmap.is_empty() { 4 } else { 2 };
+            let mut idx = 0usize;
+            while idx + step <= hex.len() {
+                if let Some(code) = parse_hex_u32(&hex[idx..idx + step]) {
+                    if let Some(&mapped) = cmap.get(&code) {
+                        out.push(mapped);
+                    } else if step == 2 && (0x20..=0x7e).contains(&code) {
+                        out.push(code as u8 as char);
+                    }
+                }
+                idx += step;
+            }
+            out.push(' ');
+        }
+        pos = open + close_rel + 1;
+    }
+}
 /// Extracts PDF literal text strings from `BT ... ET` blocks (`Tj`/`TJ` operators),
 /// transparently inflating `/FlateDecode` zlib streams via our pure-Rust RFC 1950/1951 decoder.
 ///
@@ -386,13 +541,15 @@ pub fn extract_pdf_text(bytes: &[u8]) -> (String, bool) {
     let raw = String::from_utf8_lossy(bytes);
     let mut out = String::new();
     let mut saw_undecoded_flate = false;
-
-    extract_bt_et(&raw, &mut out);
+    let mut cmap: HashMap<u32, char> = HashMap::new();
+    let mut decoded_blocks: Vec<String> = Vec::new();
 
     let mut pos = 0usize;
     while let Some(stream_pos) = find_subslice(bytes, b"stream", pos) {
         let dict_start = stream_pos.saturating_sub(256);
-        let is_flate = find_subslice(&bytes[..stream_pos], b"/FlateDecode", dict_start).is_some();
+        let dict_slice = &bytes[..stream_pos];
+        let is_a85 = find_subslice(dict_slice, b"/ASCII85Decode", dict_start).is_some();
+        let is_flate = find_subslice(dict_slice, b"/FlateDecode", dict_start).is_some();
         let mut data_start = stream_pos + 6;
         if bytes.get(data_start) == Some(&b'\r') {
             data_start += 1;
@@ -413,17 +570,57 @@ pub fn extract_pdf_text(bytes: &[u8]) -> (String, bool) {
         if data_end > data_start && bytes.get(data_end - 1) == Some(&b'\r') {
             data_end -= 1;
         }
-        if is_flate {
-            if let Some(decoded) =
-                crate::rag::inflate::inflate_zlib(&bytes[data_start..data_end], MAX_STREAM_BYTES)
-            {
-                let decoded_text = String::from_utf8_lossy(&decoded);
-                extract_bt_et(&decoded_text, &mut out);
-            } else {
-                saw_undecoded_flate = true;
+        let stream_data = &bytes[data_start..data_end];
+        let stage1 = if is_a85 {
+            decode_ascii85(stream_data)
+        } else {
+            Some(stream_data.to_vec())
+        };
+        let decoded = if is_flate {
+            stage1.and_then(|d| crate::rag::inflate::inflate_zlib(&d, MAX_STREAM_BYTES))
+        } else {
+            stage1
+        };
+        if let Some(dec) = decoded {
+            let text = String::from_utf8_lossy(&dec).into_owned();
+            if text.contains("beginbfchar") || text.contains("beginbfrange") {
+                parse_tounicode_cmap(&text, &mut cmap);
             }
+            decoded_blocks.push(text);
+        } else if is_flate || is_a85 {
+            saw_undecoded_flate = true;
         }
         pos = end_pos + 9;
+    }
+
+    if raw.contains("beginbfchar") || raw.contains("beginbfrange") {
+        parse_tounicode_cmap(&raw, &mut cmap);
+    }
+    extract_bt_et(&raw, &mut out);
+    if !cmap.is_empty() {
+        let mut bpos = 0usize;
+        while let Some(bt_rel) = raw[bpos..].find("BT") {
+            let bt_start = bpos + bt_rel + 2;
+            let Some(et_rel) = raw[bt_start..].find("ET") else {
+                break;
+            };
+            extract_pdf_hex_strings(&raw[bt_start..bt_start + et_rel], &cmap, &mut out);
+            bpos = bt_start + et_rel + 2;
+        }
+    }
+    for block in &decoded_blocks {
+        extract_bt_et(block, &mut out);
+        if !cmap.is_empty() {
+            let mut bpos = 0usize;
+            while let Some(bt_rel) = block[bpos..].find("BT") {
+                let bt_start = bpos + bt_rel + 2;
+                let Some(et_rel) = block[bt_start..].find("ET") else {
+                    break;
+                };
+                extract_pdf_hex_strings(&block[bt_start..bt_start + et_rel], &cmap, &mut out);
+                bpos = bt_start + et_rel + 2;
+            }
+        }
     }
 
     (out.trim().to_string(), saw_undecoded_flate)
@@ -757,5 +954,19 @@ pub struct Beta {
             text.as_deref(),
             Some("Hello & welcome to Axion\nSecond line")
         );
+    }
+
+    #[test]
+    fn decodes_ascii85_and_tounicode_cmap_pdf_text() {
+        let a85 = decode_ascii85(b"87cURDZ~>");
+        assert_eq!(a85.as_deref(), Some(b"Hello".as_slice()));
+
+        let pdf = b"%PDF-1.4\n\
+            beginbfchar\n<0041> <0041>\n<0042> <0042>\nendbfchar\n\
+            beginbfrange\n<0043> <0045> <0043>\nendbfrange\n\
+            BT <00410042004300440045> Tj ET\n";
+        let (text, undecoded) = extract_pdf_text(pdf);
+        assert!(!undecoded);
+        assert!(text.contains("ABCDE"), "got: {text}");
     }
 }
