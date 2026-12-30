@@ -12,7 +12,7 @@ pub mod verify;
 
 pub use index::{default_index_path, tokenize, GlobalRanker, ProximityRanker, IndexUpdateStats, RagIndex, SearchHit};
 pub use ingest::{
-    chunk_document, collect_supported_files, extract_pdf_text, ingest_path, is_supported_extension,
+    chunk_document, collect_supported_files, extract_docx_text, extract_pdf_text, ingest_path, is_supported_extension,
     Chunk, ChunkKind, IngestReport,
 };
 pub use verify::{

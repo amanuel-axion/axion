@@ -163,3 +163,37 @@ export async function queryRag(
   if (!res.ok) throw new Error(`RAG query failed (${res.status})`);
   return res.json();
 }
+
+export interface ExtractedFile {
+  filename: string;
+  text: string;
+  chars: number;
+  truncated: boolean;
+  warning: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export async function extractFileText(file: File): Promise<ExtractedFile> {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const res = await fetch(`${BASE}/api/extract`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: file.name,
+      base64: bytesToBase64(buf),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === "string" ? data.error : `Failed to read ${file.name}`);
+  }
+  return data as ExtractedFile;
+}

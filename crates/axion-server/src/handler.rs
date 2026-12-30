@@ -59,6 +59,7 @@ pub fn handle_request(
         ("GET", "/api/models") => handle_models(state, stream),
         ("POST", "/api/switch") => handle_switch(state, stream, &req.body),
         ("POST", "/api/models/download") => handle_model_download(stream, &req.body),
+        ("POST", "/api/extract") => handle_extract(stream, &req.body),
         ("POST", "/api/rag/index") => handle_rag_index(stream, &req.body),
         ("POST", "/api/rag/query") => handle_rag_query(stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
@@ -688,6 +689,110 @@ fn handle_rag_query(stream: &mut TcpStream, body: &str) {
         json_escape(&query),
         json_escape(path_str),
         index.chunks.len()
+    );
+    write_json(stream, "200 OK", &json);
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    const fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() {
+        return Some(Vec::new());
+    }
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn handle_extract(stream: &mut TcpStream, body: &str) {
+    const MAX_OUT_CHARS: usize = 64_000;
+    let filename = extract_json_string(body, "filename")
+        .unwrap_or_else(|| "file.txt".to_string());
+    let Some(b64) = extract_json_string(body, "base64") else {
+        write_json(stream, "400 Bad Request", r#"{"error":"base64 field is required"}"#);
+        return;
+    };
+    let Some(bytes) = decode_base64(&b64) else {
+        write_json(stream, "400 Bad Request", r#"{"error":"invalid base64 payload"}"#);
+        return;
+    };
+    let ext = Path::new(&filename).extension();
+    let (raw_text, warning) = if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        let (text, undecoded) = axion_core::rag::extract_pdf_text(&bytes);
+        if text.is_empty() {
+            write_json(
+                stream,
+                "422 Unprocessable Entity",
+                if undecoded {
+                    r#"{"error":"Could not extract text from PDF (unsupported compression or scanned image PDF)."}"#
+                } else {
+                    r#"{"error":"No extractable text found in PDF."}"#
+                },
+            );
+            return;
+        }
+        let warn = if undecoded {
+            "Some compressed PDF streams could not be decoded."
+        } else {
+            ""
+        };
+        (text, warn)
+    } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
+        let Some(text) = axion_core::rag::extract_docx_text(&bytes) else {
+            write_json(
+                stream,
+                "422 Unprocessable Entity",
+                r#"{"error":"Could not read .docx file (missing word/document.xml or corrupt archive)."}"#,
+            );
+            return;
+        };
+        (text, "")
+    } else {
+        (String::from_utf8_lossy(&bytes).into_owned(), "")
+    };
+
+    let char_count = raw_text.chars().count();
+    let (text, truncated) = if char_count > MAX_OUT_CHARS {
+        let cutoff = raw_text
+            .char_indices()
+            .nth(MAX_OUT_CHARS)
+            .map_or(raw_text.len(), |(i, _)| i);
+        (&raw_text[..cutoff], true)
+    } else {
+        (raw_text.as_str(), false)
+    };
+    let json = format!(
+        r#"{{"filename":"{}","text":"{}","chars":{char_count},"truncated":{truncated},"warning":"{}"}}"#,
+        json_escape(&filename),
+        json_escape(text),
+        json_escape(warning)
     );
     write_json(stream, "200 OK", &json);
 }

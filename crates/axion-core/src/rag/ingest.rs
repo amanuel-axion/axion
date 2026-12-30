@@ -548,6 +548,132 @@ pub fn ingest_path<S: std::hash::BuildHasher>(root: &Path, previous_hashes: &Has
     report
 }
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let s = bytes.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let s = bytes.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn xml_to_plain_text(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len() / 2);
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    let mut chars = xml.chars();
+
+    while let Some(ch) = chars.next() {
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let t = tag_buf.trim();
+                if t == "/w:p" || t == "/w:tr" || t.starts_with("w:br") {
+                    if !out.ends_with('\n') && !out.is_empty() {
+                        out.push('\n');
+                    }
+                } else if t.starts_with("w:tab") {
+                    out.push('\t');
+                }
+                tag_buf.clear();
+            } else {
+                tag_buf.push(ch);
+            }
+            continue;
+        }
+        if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+        } else if ch == '&' {
+            let mut ent = String::new();
+            for next in chars.by_ref() {
+                if next == ';' {
+                    break;
+                }
+                if ent.len() > 8 {
+                    break;
+                }
+                ent.push(next);
+            }
+            match ent.as_str() {
+                "amp" => out.push('&'),
+                "lt" => out.push('<'),
+                "gt" => out.push('>'),
+                "quot" => out.push('"'),
+                "apos" => out.push('\''),
+                _ => {
+                    out.push('&');
+                    out.push_str(&ent);
+                    out.push(';');
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Extracts plain text from a `.docx` file (ZIP containing `word/document.xml`)
+/// using pure-Rust Central Directory parsing and our zero-dependency DEFLATE inflater.
+pub fn extract_docx_text(bytes: &[u8]) -> Option<String> {
+    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const CD_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+    const LFH_SIG: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
+    const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
+
+    if bytes.len() < 22 {
+        return None;
+    }
+    let search_start = bytes.len().saturating_sub(22 + 65_535);
+    let mut eocd_off = None;
+    for off in (search_start..=bytes.len() - 22).rev() {
+        if bytes.get(off..off + 4) == Some(&EOCD_SIG) {
+            eocd_off = Some(off);
+            break;
+        }
+    }
+    let eocd = eocd_off?;
+    let entry_count = usize::from(read_u16_le(bytes, eocd + 10)?);
+    let cd_offset = read_u32_le(bytes, eocd + 16)? as usize;
+
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        if bytes.get(pos..pos + 4) != Some(&CD_SIG) {
+            return None;
+        }
+        let method = read_u16_le(bytes, pos + 10)?;
+        let comp_size = read_u32_le(bytes, pos + 20)? as usize;
+        let name_len = usize::from(read_u16_le(bytes, pos + 28)?);
+        let extra_len = usize::from(read_u16_le(bytes, pos + 30)?);
+        let comment_len = usize::from(read_u16_le(bytes, pos + 32)?);
+        let lfh_off = read_u32_le(bytes, pos + 42)? as usize;
+        let name_bytes = bytes.get(pos + 46..pos + 46 + name_len)?;
+        let name = String::from_utf8_lossy(name_bytes);
+        pos = pos + 46 + name_len + extra_len + comment_len;
+
+        if !name.eq_ignore_ascii_case("word/document.xml") {
+            continue;
+        }
+        if bytes.get(lfh_off..lfh_off + 4) != Some(&LFH_SIG) {
+            return None;
+        }
+        let lfh_name_len = usize::from(read_u16_le(bytes, lfh_off + 26)?);
+        let lfh_extra_len = usize::from(read_u16_le(bytes, lfh_off + 28)?);
+        let data_start = lfh_off + 30 + lfh_name_len + lfh_extra_len;
+        let comp_data = bytes.get(data_start..data_start.checked_add(comp_size)?)?;
+        let xml_bytes = match method {
+            0 => comp_data.to_vec(),
+            8 => crate::rag::inflate::inflate_deflate(comp_data, MAX_XML_BYTES)?,
+            _ => return None,
+        };
+        let xml = String::from_utf8_lossy(&xml_bytes);
+        return Some(xml_to_plain_text(&xml));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,5 +747,15 @@ pub struct Beta {
         assert_eq!(second.chunks, Vec::<Chunk>::new());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_docx_word_document_xml() {
+        let docx: &[u8] = &[0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0xd4, 0x9a, 0x9e, 0x5d, 0x1f, 0xb2, 0xc6, 0xd6, 0x59, 0x00, 0x00, 0x00, 0x93, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x77, 0x6f, 0x72, 0x64, 0x2f, 0x64, 0x6f, 0x63, 0x75, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x78, 0x6d, 0x6c, 0xb3, 0x29, 0xb7, 0x4a, 0xc9, 0x4f, 0x2e, 0xcd, 0x4d, 0xcd, 0x2b, 0xb1, 0xb3, 0x29, 0xb7, 0x4a, 0xca, 0x4f, 0xa9, 0x04, 0xd1, 0x05, 0x20, 0xa2, 0x08, 0x44, 0x94, 0xd8, 0x79, 0xa4, 0xe6, 0xe4, 0xe4, 0x2b, 0xa8, 0x25, 0xe6, 0x16, 0x58, 0x2b, 0x94, 0xa7, 0xe6, 0x24, 0xe7, 0xe7, 0xa6, 0x2a, 0x94, 0xe4, 0x2b, 0x38, 0x56, 0x64, 0xe6, 0xe7, 0xd9, 0xe8, 0x83, 0x54, 0x80, 0xc8, 0x22, 0x30, 0x59, 0x80, 0xae, 0x39, 0x38, 0x35, 0x39, 0x3f, 0x2f, 0x45, 0x21, 0x27, 0x33, 0x2f, 0x15, 0x8b, 0x5a, 0x7d, 0x98, 0x8d, 0xfa, 0x48, 0xce, 0x00, 0x00, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x03, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0xd4, 0x9a, 0x9e, 0x5d, 0x1f, 0xb2, 0xc6, 0xd6, 0x59, 0x00, 0x00, 0x00, 0x93, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x77, 0x6f, 0x72, 0x64, 0x2f, 0x64, 0x6f, 0x63, 0x75, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x78, 0x6d, 0x6c, 0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let text = extract_docx_text(docx);
+        assert_eq!(
+            text.as_deref(),
+            Some("Hello & welcome to Axion\nSecond line")
+        );
     }
 }

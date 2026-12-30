@@ -9,6 +9,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { extractFileText } from "../api";
 import type { LocalModel } from "../types";
 import { formatModelName, ModelAvatar } from "./ModelAvatar";
 
@@ -86,7 +87,16 @@ export function Composer({
     if (!list || list.length === 0) return;
     const loaded: AttachedFile[] = [];
     for (const file of Array.from(list)) {
-      const raw = await file.text();
+      const lower = file.name.toLowerCase();
+      let raw: string;
+      if (lower.endsWith(".pdf") || lower.endsWith(".docx")) {
+        const extracted = await extractFileText(file);
+        raw = extracted.warning
+          ? `[Note: ${extracted.warning}]\n${extracted.text}`
+          : extracted.text;
+      } else {
+        raw = await file.text();
+      }
       const content =
         raw.length > 12000 ? raw.slice(0, 12000) + "\n...[truncated at 12,000 chars]" : raw;
       loaded.push({

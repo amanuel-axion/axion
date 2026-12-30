@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Database, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { fetchModels, fetchStatus, streamChat, switchModel } from "./api";
 import type { ApiMessage } from "./api";
 import { Composer, type AttachedFile } from "./components/Composer";
 import { MessageItem } from "./components/MessageItem";
 import { ModelAvatar } from "./components/ModelAvatar";
-import { RagModal } from "./components/RagModal";
 import { Sidebar } from "./components/Sidebar";
 import type { ChatMessage, ChatSession, LocalModel, ServerStatus } from "./types";
 
@@ -62,7 +61,6 @@ export function App() {
   const [input, setInput] = useState("");
   const [generating, setGenerating] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [ragOpen, setRagOpen] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(loadTheme);
   const [temperature, setTemperature] = useState(0.0);
   const [topP, setTopP] = useState(0.9);
@@ -320,15 +318,6 @@ export function App() {
       />
       )}
 
-      <button
-        type="button"
-        onClick={() => setRagOpen(true)}
-        title="Search & index local files (RAG)"
-        className="fixed right-4 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1.5 text-xs font-medium text-[var(--fg-soft)] shadow-sm backdrop-blur transition hover:border-[#10b981] hover:text-[var(--fg)]"
-      >
-        <Database className="h-3.5 w-3.5 text-[#10b981]" />
-        <span>RAG</span>
-      </button>
       <main className="flex min-w-0 flex-1 flex-col">
         <button type="button" onClick={() => setSidebarOpen((v) => !v)} title={sidebarOpen ? "Hide sidebar" : "Show sidebar"} className="fixed left-3 top-3 z-30 flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--fg-soft)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--fg)]">{sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}</button>
         <header className="flex h-12 shrink-0 items-center justify-center border-b border-[var(--border)] px-4">
@@ -392,11 +381,6 @@ export function App() {
           onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((f) => f.id !== id))}
         />
       </main>
-      <RagModal
-        open={ragOpen}
-        onClose={() => setRagOpen(false)}
-        onAttach={(file) => setAttachments((prev) => [...prev, file])}
-      />
     </div>
   );
 }
