@@ -185,9 +185,63 @@ export function App() {
       ),
     );
 
+    const selectRelevantExcerpt = (content: string, query: string, maxChars: number): string => {
+      if (content.length <= maxChars) return content;
+      const chunks: string[] = [];
+      const step = 600;
+      for (let i = 0; i < content.length; i += step) {
+        chunks.push(content.slice(i, i + 750));
+      }
+      const qTerms = query
+        .toLowerCase()
+        .split(/[^a-z0-9_]+/)
+        .filter((t) => t.length >= 3);
+      if (qTerms.length === 0) {
+        // No specific question: send start + middle + end so summaries cover the whole file.
+        const head = content.slice(0, Math.floor(maxChars * 0.5));
+        const midStart = Math.max(0, Math.floor(content.length / 2 - maxChars * 0.125));
+        const mid = content.slice(midStart, midStart + Math.floor(maxChars * 0.25));
+        const tail = content.slice(Math.max(0, content.length - Math.floor(maxChars * 0.25)));
+        return `${head}\n[... middle excerpt ...]\n${mid}\n[... end excerpt ...]\n${tail}`;
+      }
+      const scored = chunks
+        .map((text, idx) => {
+          const lower = text.toLowerCase();
+          let score = 0;
+          for (const t of qTerms) {
+            if (lower.includes(t)) score += 1;
+          }
+          return { idx, score, text };
+        })
+        .sort((a, b) => b.score - a.score || a.idx - b.idx);
+      const picked: { idx: number; text: string }[] = [];
+      let total = 0;
+      for (const item of scored) {
+        if (total + item.text.length > maxChars && picked.length > 0) break;
+        picked.push({ idx: item.idx, text: item.text });
+        total += item.text.length;
+        if (picked.length >= 4) break;
+      }
+      picked.sort((a, b) => a.idx - b.idx);
+      return picked.map((p) => p.text).join("\n[...]\n");
+    };
+
+    const MAX_CTX_PER_MSG = 3000;
     const apiMessages: ApiMessage[] = history
-      .filter((m) => m.content.trim().length > 0)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .filter((m) => m.content.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
+      .map((m) => {
+        if (!m.attachments || m.attachments.length === 0) {
+          return { role: m.role, content: m.content };
+        }
+        const perFile = Math.max(600, Math.floor(MAX_CTX_PER_MSG / m.attachments.length));
+        const attParts = m.attachments.map((f) => {
+          const excerpt = selectRelevantExcerpt(f.content, m.content, perFile);
+          const note = excerpt.length < f.content.length ? ` (relevant excerpt of ${f.content.length.toLocaleString()} chars)` : "";
+          return `[Attached file: ${f.name}${note}]\n${excerpt}`;
+        });
+        const question = m.content.trim() || "Summarize the key points of the attached file(s).";
+        return { role: m.role, content: `${attParts.join("\n\n")}\n\n${question}` };
+      });
 
     const controller = new AbortController();
     abortRef.current = controller;
