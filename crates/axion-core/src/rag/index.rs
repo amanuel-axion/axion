@@ -316,9 +316,28 @@ impl RagIndex {
 
         let q_lower = query.trim().to_ascii_lowercase();
         if q_lower.len() >= 3 {
+            let q_idents: Vec<&str> = q_lower
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|tok| {
+                    tok.len() >= 4
+                        && !matches!(
+                            *tok,
+                            "what" | "does" | "where" | "when" | "which" | "with" | "from"
+                                | "into" | "that" | "this" | "have" | "return" | "returns"
+                                | "func" | "function" | "struct" | "impl" | "class" | "file"
+                        )
+                })
+                .collect();
             for (doc_idx, score) in &mut fused {
                 if let Some(sym) = self.chunks.get(*doc_idx).and_then(|c| c.symbol.as_deref()) {
-                    if sym.to_ascii_lowercase().contains(&q_lower) {
+                    let sym_lower = sym.to_ascii_lowercase();
+                    let exact_sub = sym_lower.contains(&q_lower);
+                    let ident_hit = !exact_sub
+                        && !q_idents.is_empty()
+                        && sym_lower
+                            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                            .any(|word| q_idents.contains(&word));
+                    if exact_sub || ident_hit {
                         *score += 0.02;
                     }
                 }
