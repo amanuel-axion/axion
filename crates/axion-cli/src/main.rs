@@ -88,7 +88,7 @@ enum Commands {
         /// File or directory path to index.
         path: String,
     },
-    /// Query a `.axrag` index using Brain A (BM25 + Trigram) Reciprocal Rank Fusion.
+    /// Query a `.axrag` index using Brain A (BM25 + Trigram) Reciprocal Rank Fusion, optionally answering with a local model.
     Ask {
         /// Natural-language or exact symbol query.
         query: String,
@@ -98,6 +98,24 @@ enum Commands {
         /// Maximum number of ranked chunks to return.
         #[arg(long, default_value_t = 6)]
         top_k: usize,
+        /// Optional model alias or path to generate a grounded, citation-verified answer.
+        #[arg(long)]
+        model: Option<String>,
+        /// Maximum tokens to generate when `--model` is provided.
+        #[arg(long, default_value_t = 256)]
+        max_tokens: usize,
+        /// Maximum context length when `--model` is provided.
+        #[arg(long, default_value_t = 4096)]
+        max_seq: usize,
+        /// Sampling temperature when `--model` is provided (0.0 = greedy for strict grounding).
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        /// Top-p nucleus sampling threshold when `--model` is provided.
+        #[arg(long, default_value_t = 0.9)]
+        top_p: f32,
+        /// RNG seed when `--model` is provided.
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
     VerifySh {
         /// Path to a `.sh`/`.ps1` file or inline shell snippet.
@@ -223,7 +241,24 @@ fn main() -> Result<()> {
         Commands::VerifyZig { target } => commands::cmd_verify_zig(&target),
         Commands::VerifyAsm { target } => commands::cmd_verify_asm(&target),
         Commands::Index { path } => commands::cmd_index_rag(&path),
-        Commands::Ask { query, rag, top_k } => commands::cmd_ask_rag(&query, &rag, top_k),
+        Commands::Ask {
+            query,
+            rag,
+            top_k,
+            model,
+            max_tokens,
+            max_seq,
+            temperature,
+            top_p,
+            seed,
+        } => {
+            let sampler = SamplerConfig {
+                temperature,
+                top_p,
+                seed,
+            };
+            commands::cmd_ask_rag(&query, &rag, top_k, model.as_deref(), max_tokens, max_seq, sampler)
+        }
         Commands::VerifySh { target } => commands::cmd_verify_sh(&target),
         Commands::VerifyCs { target } => commands::cmd_verify_cs(&target),
         Commands::VerifyJava { target } => commands::cmd_verify_java(&target),

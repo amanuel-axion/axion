@@ -3132,8 +3132,17 @@ pub fn cmd_index_rag(target: &str) -> Result<()> {
     Ok(())
 }
 
-/// Query a persistent `.axrag` index with Brain A (BM25 + Trigram) RRF fusion.
-pub fn cmd_ask_rag(query: &str, rag_root: &str, top_k: usize) -> Result<()> {
+/// Query a persistent `.axrag` index with Brain A (BM25 + Trigram) RRF fusion,
+/// optionally generating a grounded answer with citation verification.
+pub fn cmd_ask_rag(
+    query: &str,
+    rag_root: &str,
+    top_k: usize,
+    model_alias: Option<&str>,
+    max_tokens: usize,
+    max_seq: usize,
+    sampler: SamplerConfig,
+) -> Result<()> {
     let root = std::path::Path::new(rag_root);
     let idx_path = axion_core::rag::default_index_path(root);
     let load_t0 = std::time::Instant::now();
@@ -3184,10 +3193,113 @@ pub fn cmd_ask_rag(query: &str, rag_root: &str, top_k: usize) -> Result<()> {
                 tri = hit.trigram_score
             );
         }
-        for line in hit.chunk.content.lines().take(3) {
-            println!("    {line}");
+        if model_alias.is_none() {
+            for line in hit.chunk.content.lines().take(3) {
+                println!("    {line}");
+            }
         }
     }
+
+    let Some(alias) = model_alias else {
+        return Ok(());
+    };
+
+    let cfg = ModelConfig::load();
+    let path = cfg
+        .resolve(Some(alias))
+        .ok_or_else(|| anyhow::anyhow!("no model found for '{alias}'"))?;
+    let rag_ctx = axion_core::rag::format_rag_context(&hits);
+    let user_prompt = format!("{rag_ctx}\nQuestion: {query}");
+
+    let mut answer_bytes = Vec::new();
+    let gen_t0 = Instant::now();
+    let generated = if axion_engine::gguf::inspect_gguf_file(&path)
+        .is_ok_and(|info| info.architecture.eq_ignore_ascii_case("mamba2"))
+    {
+        let model = axion_engine::ssm::Mamba2Model::load(&path)?;
+        let mut session = model.new_session();
+        let mut rng_state = sampler.seed;
+        let full_prompt = format!("{}\n\n{user_prompt}\nAnswer:", axion_core::rag::RAG_STRICT_SYSTEM_RULE);
+        let prompt_ids = model.tokenizer.encode(&full_prompt);
+        let mut last_tok = 0usize;
+        for &tid in &prompt_ids {
+            let logits = model.forward_token(tid, &mut session);
+            last_tok = axion_engine::runtime::sampling::sample_token(logits, sampler, &mut rng_state);
+        }
+        let mut count = 0usize;
+        let mut pending = Vec::<u8>::new();
+        for _ in 0..max_tokens {
+            if model.tokenizer.is_stop_token(last_tok) {
+                break;
+            }
+            pending.extend_from_slice(&model.tokenizer.decode_token_bytes(last_tok));
+            if let Ok(s) = std::str::from_utf8(&pending) {
+                print!("{s}");
+                let _ = io::stdout().flush();
+                answer_bytes.extend_from_slice(s.as_bytes());
+                pending.clear();
+            }
+            count += 1;
+            let logits = model.forward_token(last_tok, &mut session);
+            last_tok = axion_engine::runtime::sampling::sample_token(logits, sampler, &mut rng_state);
+        }
+        println!();
+        count
+    } else {
+        let model = LlamaModel::load(&path, max_seq)?;
+        let mut session = model.new_session();
+        let tpl = ChatTemplate::detect(
+            &model.summary.architecture,
+            model.summary.name.as_deref(),
+            model.summary.chat_template.as_deref(),
+        );
+        let input = tpl.format_single_turn(axion_core::rag::RAG_STRICT_SYSTEM_RULE, &user_prompt);
+        let mut rng_state = sampler.seed;
+        let mut cached_ids = Vec::new();
+        let mut stream = Utf8StreamWriter::new(&mut answer_bytes);
+        let (count, _, _) = generate(
+            &model,
+            &mut session,
+            &mut stream,
+            &input,
+            max_tokens,
+            sampler,
+            &mut rng_state,
+            &mut cached_ids,
+            false,
+        )?;
+        let text = String::from_utf8_lossy(&answer_bytes);
+        println!("\n{text}");
+        count
+    };
+    let gen_s = gen_t0.elapsed().as_secs_f64();
+    let tps = if gen_s > 0.0 { generated as f64 / gen_s } else { 0.0 };
+
+    let answer = String::from_utf8_lossy(&answer_bytes);
+    let audit = axion_core::rag::verify_rag_citations(&answer, &hits);
+    if audit.is_grounded && !audit.grounded_citations.is_empty() {
+        println!(
+            "[rag-verify: PASS ({} grounded citation(s))]",
+            audit.grounded_citations.len()
+        );
+    } else if answer.contains(axion_core::rag::INSUFFICIENT_CONTEXT_REFUSAL) {
+        println!("[rag-verify: REFUSED (model reported insufficient context)]");
+    } else if !audit.ungrounded_citations.is_empty() {
+        let bad: Vec<String> = audit
+            .ungrounded_citations
+            .iter()
+            .map(|c| format!("{}:{}-{}", c.path, c.start_line, c.end_line))
+            .collect();
+        println!(
+            "[rag-verify: FAIL ({} ungrounded: {}; {} grounded)]",
+            bad.len(),
+            bad.join(", "),
+            audit.grounded_citations.len()
+        );
+    } else {
+        println!("[rag-verify: WARN (0 inline [path:start-end] citations found)]");
+    }
+    println!("[generated {generated} tokens in {gen_s:.2}s ({tps:.2} tok/s)]");
     Ok(())
 }
 
