@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -58,6 +59,8 @@ pub fn handle_request(
         ("GET", "/api/models") => handle_models(state, stream),
         ("POST", "/api/switch") => handle_switch(state, stream, &req.body),
         ("POST", "/api/models/download") => handle_model_download(stream, &req.body),
+        ("POST", "/api/rag/index") => handle_rag_index(stream, &req.body),
+        ("POST", "/api/rag/query") => handle_rag_query(stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
             if !serve_static_file(stream, dist_dir, p) {
@@ -547,4 +550,144 @@ fn handle_model_download(stream: &mut TcpStream, body: &str) {
             let _ = send_sse_event(stream, "progress", &payload);
         }
     }
+}
+
+fn handle_rag_index(stream: &mut TcpStream, body: &str) {
+    let raw_path = extract_json_string(body, "path").unwrap_or_else(|| ".".to_string());
+    let path_str = raw_path.trim();
+    if path_str.is_empty() {
+        write_json(stream, "400 Bad Request", r#"{"error":"path is required"}"#);
+        return;
+    }
+    let root = Path::new(path_str);
+    if !root.exists() {
+        write_json(
+            stream,
+            "404 Not Found",
+            &format!(r#"{{"error":"path not found: {}"}}"#, json_escape(path_str)),
+        );
+        return;
+    }
+
+    let idx_path = axion_core::rag::default_index_path(root);
+    let t0 = std::time::Instant::now();
+    let mut index = if idx_path.exists() {
+        axion_core::rag::RagIndex::load_binary(&idx_path)
+            .unwrap_or_else(|_| axion_core::rag::RagIndex::new(path_str))
+    } else {
+        axion_core::rag::RagIndex::new(path_str)
+    };
+    let stats = index.update_from_path(root);
+    if let Err(err) = index.save_binary(&idx_path) {
+        write_json(
+            stream,
+            "500 Internal Server Error",
+            &format!(r#"{{"error":"failed to save index: {}"}}"#, json_escape(&err.to_string())),
+        );
+        return;
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let json = format!(
+        r#"{{"path":"{}","index_path":"{}","elapsed_ms":{elapsed_ms:.2},"updated":{},"unchanged":{},"removed":{},"skipped_err":{},"compressed_pdf":{},"total_files":{},"total_chunks":{}}}"#,
+        json_escape(path_str),
+        json_escape(&idx_path.display().to_string()),
+        stats.indexed_files,
+        stats.skipped_unchanged,
+        stats.removed_files,
+        stats.skipped_errors,
+        stats.pdf_compressed_skipped,
+        stats.total_files,
+        stats.total_chunks
+    );
+    write_json(stream, "200 OK", &json);
+}
+
+fn handle_rag_query(stream: &mut TcpStream, body: &str) {
+    let Some(query) = extract_json_string(body, "query")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        write_json(stream, "400 Bad Request", r#"{"error":"query is required"}"#);
+        return;
+    };
+    let raw_path = extract_json_string(body, "path").unwrap_or_else(|| ".".to_string());
+    let path_str = raw_path.trim();
+    if path_str.is_empty() {
+        write_json(stream, "400 Bad Request", r#"{"error":"path is required"}"#);
+        return;
+    }
+    let root = Path::new(path_str);
+    let top_k = extract_json_u64(body, "top_k")
+        .map_or(6usize, |n| usize::try_from(n).unwrap_or(6))
+        .clamp(1, 20);
+
+    let idx_path = axion_core::rag::default_index_path(root);
+    let load_t0 = std::time::Instant::now();
+    let index = if idx_path.exists() {
+        match axion_core::rag::RagIndex::load_binary(&idx_path) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &format!(r#"{{"error":"failed to load index: {}"}}"#, json_escape(&err.to_string())),
+                );
+                return;
+            }
+        }
+    } else if root.exists() {
+        let mut fresh = axion_core::rag::RagIndex::new(path_str);
+        let _ = fresh.update_from_path(root);
+        let _ = fresh.save_binary(&idx_path);
+        fresh
+    } else {
+        write_json(
+            stream,
+            "404 Not Found",
+            &format!(r#"{{"error":"path not found: {}"}}"#, json_escape(path_str)),
+        );
+        return;
+    };
+    let load_ms = load_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let search_t0 = std::time::Instant::now();
+    let hits = index.search(&query, top_k);
+    let search_ms = search_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let mut hits_json = String::from("[");
+    for (i, hit) in hits.iter().enumerate() {
+        if i > 0 {
+            hits_json.push(',');
+        }
+        let snippet: String = hit
+            .chunk
+            .content
+            .lines()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sym = hit.chunk.symbol.as_deref().unwrap_or("");
+        let _ = write!(hits_json,
+            r#"{{"rank":{},"citation":"{}","path":"{}","start_line":{},"end_line":{},"symbol":"{}","score":{:.4},"bm25":{:.2},"trigram":{:.2},"snippet":"{}"}}"#,
+            hit.rank,
+            json_escape(&hit.chunk.citation()),
+            json_escape(&hit.chunk.path),
+            hit.chunk.start_line,
+            hit.chunk.end_line,
+            json_escape(sym),
+            hit.score,
+            hit.bm25_score,
+            hit.trigram_score,
+            json_escape(&snippet)
+        );
+    }
+    hits_json.push(']');
+
+    let json = format!(
+        r#"{{"query":"{}","path":"{}","load_ms":{load_ms:.2},"search_ms":{search_ms:.2},"total_chunks":{},"hits":{hits_json}}}"#,
+        json_escape(&query),
+        json_escape(path_str),
+        index.chunks.len()
+    );
+    write_json(stream, "200 OK", &json);
 }
