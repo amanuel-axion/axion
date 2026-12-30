@@ -3169,7 +3169,7 @@ pub fn cmd_ask_rag(opts: &AskRagOptions<'_>) -> Result<()> {
     let load_ms = load_t0.elapsed().as_secs_f64() * 1000.0;
 
     let search_t0 = std::time::Instant::now();
-    let hits = index.search(query, top_k.max(1));
+    let hits = index.search_with_global(query, top_k.max(1), Some(&axion_core::rag::ProximityRanker));
     let search_ms = search_t0.elapsed().as_secs_f64() * 1000.0;
 
     if hits.is_empty() {

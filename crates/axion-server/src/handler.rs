@@ -651,7 +651,7 @@ fn handle_rag_query(stream: &mut TcpStream, body: &str) {
     let load_ms = load_t0.elapsed().as_secs_f64() * 1000.0;
 
     let search_t0 = std::time::Instant::now();
-    let hits = index.search(&query, top_k);
+    let hits = index.search_with_global(&query, top_k, Some(&axion_core::rag::ProximityRanker));
     let search_ms = search_t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut hits_json = String::from("[");
