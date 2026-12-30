@@ -62,6 +62,8 @@ export function Composer({
   const [modelOpen, setModelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -85,28 +87,45 @@ export function Composer({
 
   const readFiles = async (list: FileList | null) => {
     if (!list || list.length === 0) return;
+    const MAX_INLINE_CHARS = 48_000;
+    setFileError(null);
+    setExtracting(true);
     const loaded: AttachedFile[] = [];
-    for (const file of Array.from(list)) {
-      const lower = file.name.toLowerCase();
-      let raw: string;
-      if (lower.endsWith(".pdf") || lower.endsWith(".docx")) {
-        const extracted = await extractFileText(file);
-        raw = extracted.warning
-          ? `[Note: ${extracted.warning}]\n${extracted.text}`
-          : extracted.text;
-      } else {
-        raw = await file.text();
+    const errors: string[] = [];
+    try {
+      for (const file of Array.from(list)) {
+        try {
+          const lower = file.name.toLowerCase();
+          let raw: string;
+          if (lower.endsWith(".pdf") || lower.endsWith(".docx")) {
+            const extracted = await extractFileText(file);
+            raw = extracted.warning
+              ? `[Note: ${extracted.warning}]\n${extracted.text}`
+              : extracted.text;
+          } else {
+            raw = await file.text();
+          }
+          const content =
+            raw.length > MAX_INLINE_CHARS
+              ? raw.slice(0, MAX_INLINE_CHARS) +
+                `\n...[truncated at ${MAX_INLINE_CHARS.toLocaleString()} chars]`
+              : raw;
+          loaded.push({
+            id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            content,
+            size: file.size,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : `Could not read ${file.name}`;
+          errors.push(`${file.name}: ${msg}`);
+        }
       }
-      const content =
-        raw.length > 12000 ? raw.slice(0, 12000) + "\n...[truncated at 12,000 chars]" : raw;
-      loaded.push({
-        id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name,
-        content,
-        size: file.size,
-      });
+      if (loaded.length > 0) onAddAttachments(loaded);
+      if (errors.length > 0) setFileError(errors.join(" · "));
+    } finally {
+      setExtracting(false);
     }
-    if (loaded.length > 0) onAddAttachments(loaded);
   };
 
   const canSend = value.trim().length > 0 || attachments.length > 0;
@@ -131,7 +150,26 @@ export function Composer({
             dragging ? "border-[#60a5fa]" : "border-[var(--border)]"
           }`}
         >
-          {attachments.length > 0 && (
+          {(extracting || fileError) && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--code-bg)] px-3 py-1.5 text-xs">
+          {extracting ? (
+            <span className="text-[var(--fg-soft)]">Extracting text from attached file...</span>
+          ) : (
+            <span className="text-red-400">{fileError}</span>
+          )}
+          {fileError && !extracting && (
+            <button
+              type="button"
+              onClick={() => setFileError(null)}
+              className="rounded p-0.5 text-[var(--muted)] transition hover:text-[var(--fg)]"
+              aria-label="Dismiss file error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+      {attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5">
               {attachments.map((f) => (
                 <span
