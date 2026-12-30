@@ -1,3 +1,10 @@
+export interface MessageAttachment {
+  name: string;
+  size: number;
+  content: string;
+  attachments?: MessageAttachment[];
+}
+
 export interface ServerStatus {
   cpu_cores: number;
   total_ram_gb: number;

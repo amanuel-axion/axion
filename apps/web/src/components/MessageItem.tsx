@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, FileText, Pencil, RotateCcw } from "lucide-react";
 import type { ChatMessage } from "../types";
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -336,6 +336,20 @@ export function MessageItem({
             </button>
           )}
           <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--fg)] shadow-sm">
+            {message.attachments && message.attachments.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
+                {message.attachments.map((f, idx) => (
+                  <span
+                    key={`${f.name}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--code-bg)] px-2.5 py-1 text-xs text-[var(--fg-soft)]"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                    <span className="max-w-[200px] truncate font-medium text-[var(--fg)]">{f.name}</span>
+                    <span className="text-[10px] text-[var(--muted)]">{(f.size / 1024).toFixed(1)} KB</span>
+                  </span>
+                ))}
+              </div>
+            )}
             {message.content}
           </div>
         </div>
