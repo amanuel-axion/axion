@@ -3,6 +3,8 @@
 //!
 //! Zero external crates, zero `unsafe`, zero `unwrap`/`expect`.
 
+use std::fmt::Write as _;
+
 /// Bounding box of a segmented dark region (text line, glyph cluster, or figure).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegionBox {
@@ -188,6 +190,81 @@ pub fn tesseract_available() -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Renders up to `max_pages` of a PDF via `pdftoppm` and extracts text via `tesseract`.
+///
+/// Cleans up its temporary directory before returning. Returns `Err(reason)` if tools are missing
+/// or fail cleanly so callers can fall back to embedded image metadata.
+pub fn ocr_pdf_with_tesseract(pdf_bytes: &[u8], max_pages: usize) -> Result<String, String> {
+    if !tesseract_available() {
+        return Err("tesseract is not installed".to_string());
+    }
+    let pages_cap = max_pages.clamp(1, 20);
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let work_dir = std::env::temp_dir().join(format!("axion_ocr_{pid}_{stamp}"));
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("failed to create OCR temp dir: {e}"))?;
+
+    let result = (|| -> Result<String, String> {
+        let pdf_path = work_dir.join("input.pdf");
+        std::fs::write(&pdf_path, pdf_bytes)
+            .map_err(|e| format!("failed to write temp PDF: {e}"))?;
+
+        let prefix = work_dir.join("page");
+        let last_page = pages_cap.to_string();
+        let pdftoppm = std::process::Command::new("pdftoppm")
+            .args(["-png", "-r", "150", "-f", "1", "-l", &last_page])
+            .arg(&pdf_path)
+            .arg(&prefix)
+            .output()
+            .map_err(|e| format!("pdftoppm failed to launch: {e}"))?;
+        if !pdftoppm.status.success() {
+            let stderr = String::from_utf8_lossy(&pdftoppm.stderr);
+            return Err(format!("pdftoppm failed: {}", stderr.trim()));
+        }
+
+        let mut pngs: Vec<std::path::PathBuf> = std::fs::read_dir(&work_dir)
+            .map_err(|e| format!("failed to list OCR pages: {e}"))?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+            })
+            .collect();
+        pngs.sort();
+        if pngs.is_empty() {
+            return Err("pdftoppm produced no page images".to_string());
+        }
+
+        let mut combined = String::new();
+        for (i, png) in pngs.iter().enumerate() {
+            let out = std::process::Command::new("tesseract")
+                .arg(png)
+                .arg("stdout")
+                .args(["--psm", "3", "-l", "eng"])
+                .output()
+                .map_err(|e| format!("tesseract failed to launch: {e}"))?;
+            if !out.status.success() {
+                continue;
+            }
+            let page_text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !page_text.is_empty() {
+                if !combined.is_empty() {
+                    combined.push_str("\n\n");
+                }
+                let _ = write!(combined, "[page {}]\n{page_text}", i + 1);
+            }
+        }
+        Ok(combined)
+    })();
+
+    let _ = std::fs::remove_dir_all(&work_dir);
+    result
 }
 
 #[cfg(test)]

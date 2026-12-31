@@ -836,6 +836,61 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
             return;
         }
         if text.is_empty() {
+            if tess_available {
+                if let Ok(ocr_text) = axion_core::rag::ocr::ocr_pdf_with_tesseract(&bytes, 10) {
+                    if ocr_text.trim().is_empty() {
+                        let mut summary = String::new();
+                        for img in &vision.images {
+                            let _ = writeln!(
+                                summary,
+                                "[{}] Embedded image {}x{} ({:?}, {} bpc, {} ch)",
+                                img.citation(1),
+                                img.width,
+                                img.height,
+                                img.filter,
+                                img.bits_per_component,
+                                img.components
+                            );
+                        }
+                        (
+                            summary,
+                            format!(
+                                "Detected {} embedded image(s); Tesseract OCR returned no text.",
+                                vision.images.len()
+                            ),
+                        )
+                    } else {
+                        (
+                            ocr_text,
+                            format!(
+                                "Extracted text via local Tesseract OCR ({} embedded image(s) detected).",
+                                vision.images.len()
+                            ),
+                        )
+                    }
+                } else {
+                    let mut summary = String::new();
+                    for img in &vision.images {
+                        let _ = writeln!(
+                            summary,
+                            "[{}] Embedded image {}x{} ({:?}, {} bpc, {} ch)",
+                            img.citation(1),
+                            img.width,
+                            img.height,
+                            img.filter,
+                            img.bits_per_component,
+                            img.components
+                        );
+                    }
+                    (
+                        summary,
+                        format!(
+                            "Detected {} embedded image(s) with no text layer; OCR fallback could not render PDF.",
+                            vision.images.len()
+                        ),
+                    )
+                }
+            } else {
             let mut summary = String::new();
             for img in &vision.images {
                 let _ = writeln!(
@@ -861,6 +916,7 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
                 )
             };
             (summary, warn)
+            }
         } else {
             let warn = if undecoded {
                 "Some compressed PDF streams could not be decoded.".to_string()
