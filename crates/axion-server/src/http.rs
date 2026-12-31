@@ -35,8 +35,12 @@ pub fn read_request(stream: &TcpStream) -> Option<HttpRequest> {
         }
     }
 
-    let capped = content_length.min(1024 * 1024);
-    let mut body_buf = vec![0u8; capped];
+    let max_body_bytes: usize = 64 * 1024 * 1024;
+    if content_length > max_body_bytes {
+        return None;
+    }
+    let mut body_buf = vec![0u8; content_length];
+    let capped = content_length;
     if capped > 0 {
         reader.read_exact(&mut body_buf).ok()?;
     }
