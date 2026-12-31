@@ -651,6 +651,76 @@ fn handle_rag_query(stream: &mut TcpStream, body: &str) {
     };
     let load_ms = load_t0.elapsed().as_secs_f64() * 1000.0;
 
+    let mode = extract_json_string(body, "mode").unwrap_or_default();
+    if mode.eq_ignore_ascii_case("agent") {
+        let t0 = std::time::Instant::now();
+        let graph = axion_core::rag::graph::SymbolGraph::build(&index.chunks);
+        let cfg = axion_core::rag::AgentRagConfig {
+            max_hops: 4,
+            top_k_per_hop: top_k.min(4),
+            graph_hops: 2,
+            max_ctx_chars: 4000,
+        };
+        let rep = axion_core::rag::run_agent_rag(&index, &graph, &query, &cfg);
+        let (safe_ctx, fw_hits) = axion_core::rag::sanitize_untrusted_text(&rep.context);
+        let search_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut trace_json = String::from("[");
+        for (i, s) in rep.trace.iter().enumerate() {
+            if i > 0 {
+                trace_json.push(',');
+            }
+            let _ = write!(
+                trace_json,
+                r#"{{"hop":{},"tool":"{:?}","query":"{}","hits_added":{},"summary":"{}"}}"#,
+                s.hop,
+                s.tool,
+                json_escape(&s.query),
+                s.hits_added,
+                json_escape(&s.summary)
+            );
+        }
+        trace_json.push(']');
+        let json = format!(
+            r#"{{"mode":"agent","query":"{}","path":"{}","load_ms":{load_ms:.2},"search_ms":{search_ms:.2},"total_chunks":{},"hops":{},"evidence_count":{},"firewall_hits":{fw_hits},"trace":{trace_json},"context":"{}"}}"#,
+            json_escape(&query),
+            json_escape(path_str),
+            index.chunks.len(),
+            rep.hops_executed,
+            rep.evidence.len(),
+            json_escape(&safe_ctx)
+        );
+        write_json(stream, "200 OK", &json);
+        return;
+    }
+    if mode.eq_ignore_ascii_case("summarize") {
+        let t0 = std::time::Instant::now();
+        let hits = index.search_with_global(&query, top_k, Some(&axion_core::rag::ProximityRanker));
+        let chunks: Vec<_> = hits.into_iter().map(|h| h.chunk).collect();
+        let cfg = axion_core::rag::MapReduceConfig {
+            batch_char_budget: 2400,
+            target_char_budget: 1600,
+            max_rounds: 6,
+        };
+        let mr = axion_core::rag::run_mapreduce(
+            &chunks,
+            &cfg,
+            axion_core::rag::extractive_summarize_batch,
+        );
+        let (safe_sum, fw_hits) = axion_core::rag::sanitize_untrusted_text(&mr.summary);
+        let search_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let json = format!(
+            r#"{{"mode":"summarize","query":"{}","path":"{}","load_ms":{load_ms:.2},"search_ms":{search_ms:.2},"input_chunks":{},"input_chars":{},"rounds":{},"firewall_hits":{fw_hits},"summary":"{}"}}"#,
+            json_escape(&query),
+            json_escape(path_str),
+            mr.input_chunks,
+            mr.input_chars,
+            mr.passes.len(),
+            json_escape(&safe_sum)
+        );
+        write_json(stream, "200 OK", &json);
+        return;
+    }
+
     let search_t0 = std::time::Instant::now();
     let hits = index.search_with_global(&query, top_k, Some(&axion_core::rag::ProximityRanker));
     let search_ms = search_t0.elapsed().as_secs_f64() * 1000.0;
@@ -778,18 +848,19 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
         (String::from_utf8_lossy(&bytes).into_owned(), "")
     };
 
-    let char_count = raw_text.chars().count();
+    let (sanitized_text, firewall_hits) = axion_core::rag::sanitize_untrusted_text(&raw_text);
+    let char_count = sanitized_text.chars().count();
     let (text, truncated) = if char_count > MAX_OUT_CHARS {
-        let cutoff = raw_text
+        let cutoff = sanitized_text
             .char_indices()
             .nth(MAX_OUT_CHARS)
-            .map_or(raw_text.len(), |(i, _)| i);
-        (&raw_text[..cutoff], true)
+            .map_or(sanitized_text.len(), |(i, _)| i);
+        (&sanitized_text[..cutoff], true)
     } else {
-        (raw_text.as_str(), false)
+        (sanitized_text.as_str(), false)
     };
     let json = format!(
-        r#"{{"filename":"{}","text":"{}","chars":{char_count},"truncated":{truncated},"warning":"{}"}}"#,
+        r#"{{"filename":"{}","text":"{}","chars":{char_count},"truncated":{truncated},"firewall_hits":{firewall_hits},"warning":"{}"}}"#,
         json_escape(&filename),
         json_escape(text),
         json_escape(warning)
