@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
@@ -223,8 +224,8 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
     }
 
     let lcp = longest_common_prefix(cached_tokens, &prompt_ids);
-    let new_count = prompt_ids.len().saturating_sub(lcp);
-    let status_json = format!(r#"{{"state":"reading","tokens":{new_count}}}"#);
+    let total_prompt_tokens = prompt_ids.len();
+    let status_json = format!(r#"{{"state":"reading","tokens":{total_prompt_tokens}}}"#);
     if send_sse_event(&mut job.stream, "status", &status_json).is_err() {
         return;
     }
@@ -245,9 +246,16 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
     let _ = lcp;
 
     let mut last_next = 0usize;
-    for &id in &prompt_ids {
+    for (step, &id) in prompt_ids.iter().enumerate() {
         if session.position() >= handle.model.max_seq_len() {
             break;
+        }
+        // Standard SSE comment heartbeat: ignored by browsers, detects client abort/Stop instantly.
+        if step > 0
+            && step.is_multiple_of(8)
+            && job.stream.write_all(b":\n\n").and_then(|()| job.stream.flush()).is_err()
+        {
+            return;
         }
         let Ok(logits) = session.forward(id, &handle.model) else {
             let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
