@@ -657,9 +657,9 @@ fn handle_rag_query(stream: &mut TcpStream, body: &str) {
         let graph = axion_core::rag::graph::SymbolGraph::build(&index.chunks);
         let cfg = axion_core::rag::AgentRagConfig {
             max_hops: 4,
-            top_k_per_hop: top_k.min(4),
+            top_k_per_hop: top_k.min(2),
             graph_hops: 2,
-            max_ctx_chars: 4000,
+            max_ctx_chars: 6000,
         };
         let rep = axion_core::rag::run_agent_rag(&index, &graph, &query, &cfg);
         let (safe_ctx, fw_hits) = axion_core::rag::sanitize_untrusted_text(&rep.context);
@@ -814,9 +814,16 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
         return;
     };
     let ext = Path::new(&filename).extension();
+    let mut images_found = 0usize;
+    let mut is_likely_scanned = false;
+    let mut tess_available = false;
     let (raw_text, warning) = if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         let (text, undecoded) = axion_core::rag::extract_pdf_text(&bytes);
-        if text.is_empty() {
+        let vision = axion_core::rag::pdf_vision::extract_pdf_images(&bytes, text.len());
+        images_found = vision.images.len();
+        is_likely_scanned = vision.is_likely_scanned;
+        tess_available = axion_core::rag::ocr::tesseract_available();
+        if text.is_empty() && vision.images.is_empty() {
             write_json(
                 stream,
                 "422 Unprocessable Entity",
@@ -828,12 +835,46 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
             );
             return;
         }
-        let warn = if undecoded {
-            "Some compressed PDF streams could not be decoded."
+        if text.is_empty() {
+            let mut summary = String::new();
+            for img in &vision.images {
+                let _ = writeln!(
+                    summary,
+                    "[{}] Embedded image {}x{} ({:?}, {} bpc, {} ch)",
+                    img.citation(1),
+                    img.width,
+                    img.height,
+                    img.filter,
+                    img.bits_per_component,
+                    img.components
+                );
+            }
+            let warn = if tess_available {
+                format!(
+                    "Detected {} embedded image(s) with no text layer; OCR engine available.",
+                    vision.images.len()
+                )
+            } else {
+                format!(
+                    "Detected {} embedded image(s) (likely scanned PDF). No OCR text extracted because tesseract is not installed.",
+                    vision.images.len()
+                )
+            };
+            (summary, warn)
         } else {
-            ""
-        };
-        (text, warn)
+            let warn = if undecoded {
+                "Some compressed PDF streams could not be decoded.".to_string()
+            } else if !vision.images.is_empty() {
+                format!(
+                    "Extracted text; also detected {} embedded image(s){}.",
+                    vision.images.len(),
+                    if tess_available { "" } else { " (OCR unavailable: tesseract not installed)" }
+                )
+            } else {
+                String::new()
+            };
+            (text, warn)
+        }
     } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         let Some(text) = axion_core::rag::extract_docx_text(&bytes) else {
             write_json(
@@ -843,9 +884,9 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
             );
             return;
         };
-        (text, "")
+        (text, String::new())
     } else {
-        (String::from_utf8_lossy(&bytes).into_owned(), "")
+        (String::from_utf8_lossy(&bytes).into_owned(), String::new())
     };
 
     let (sanitized_text, firewall_hits) = axion_core::rag::sanitize_untrusted_text(&raw_text);
@@ -860,10 +901,10 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
         (sanitized_text.as_str(), false)
     };
     let json = format!(
-        r#"{{"filename":"{}","text":"{}","chars":{char_count},"truncated":{truncated},"firewall_hits":{firewall_hits},"warning":"{}"}}"#,
+        r#"{{"filename":"{}","text":"{}","chars":{char_count},"truncated":{truncated},"firewall_hits":{firewall_hits},"images_found":{images_found},"is_likely_scanned":{is_likely_scanned},"tesseract_available":{tess_available},"warning":"{}"}}"#,
         json_escape(&filename),
         json_escape(text),
-        json_escape(warning)
+        json_escape(&warning)
     );
     write_json(stream, "200 OK", &json);
 }

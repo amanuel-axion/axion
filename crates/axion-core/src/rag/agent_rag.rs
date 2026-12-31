@@ -141,6 +141,7 @@ pub fn run_agent_rag(
     let ranker = ProximityRanker;
     hops_executed += 1;
     let initial_hits = index.search_with_global(query, config.top_k_per_hop, Some(&ranker));
+    let hop1_budget = ((config.max_ctx_chars * 55) / 100).max(256);
     let mut added_h1 = 0usize;
     for hit in &initial_hits {
         if push_unique_chunk(
@@ -148,7 +149,7 @@ pub fn run_agent_rag(
             &mut seen_chunks,
             &mut evidence,
             &mut context,
-            config.max_ctx_chars,
+            hop1_budget,
         ) {
             added_h1 += 1;
         }
