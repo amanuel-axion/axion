@@ -5,7 +5,10 @@
 //! - `index`: Brain A (BM25 + Trigram), RRF fusion, Brain B `GlobalRanker` hook, `.axrag` persistence.
 //! - `verify`: Strict `[path:start-end]` citation formatter and anti-hallucination guard.
 
+pub mod graph;
 pub mod index;
+pub mod ocr;
+pub mod pdf_vision;
 pub mod inflate;
 pub mod ingest;
 pub mod verify;
