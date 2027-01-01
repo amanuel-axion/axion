@@ -931,6 +931,37 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
             };
             (text, warn)
         }
+    } else if ext.is_some_and(|e| {
+        e.eq_ignore_ascii_case("png")
+            || e.eq_ignore_ascii_case("jpg")
+            || e.eq_ignore_ascii_case("jpeg")
+            || e.eq_ignore_ascii_case("webp")
+            || e.eq_ignore_ascii_case("bmp")
+    }) {
+        tess_available = axion_core::rag::ocr::tesseract_available();
+        images_found = 1;
+        let ext_str = ext.and_then(|e| e.to_str()).unwrap_or("png");
+        if tess_available {
+            match axion_core::rag::ocr::ocr_image_with_tesseract(&bytes, ext_str) {
+                Ok(text) if !text.trim().is_empty() => (
+                    text,
+                    "Extracted text from image via local Tesseract OCR (diagram/visual meaning requires a VLM projector).".to_string(),
+                ),
+                Ok(_) => (
+                    format!("[Image uploaded: {filename} ({} bytes)]", bytes.len()),
+                    "No readable text detected in image. Full visual/diagram understanding requires a VLM (mmproj) model.".to_string(),
+                ),
+                Err(err) => (
+                    format!("[Image uploaded: {filename} ({} bytes)]", bytes.len()),
+                    format!("Image OCR failed: {err}"),
+                ),
+            }
+        } else {
+            (
+                format!("[Image uploaded: {filename} ({} bytes)]", bytes.len()),
+                "Image OCR unavailable (tesseract not installed). Full visual understanding requires a VLM (mmproj) model.".to_string(),
+            )
+        }
     } else if ext.is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
         let Some(text) = axion_core::rag::extract_docx_text(&bytes) else {
             write_json(

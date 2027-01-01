@@ -267,6 +267,44 @@ pub fn ocr_pdf_with_tesseract(pdf_bytes: &[u8], max_pages: usize) -> Result<Stri
     result
 }
 
+/// Runs local `tesseract` OCR on a standalone image (`png`/`jpg`/`webp`/`bmp`).
+pub fn ocr_image_with_tesseract(image_bytes: &[u8], ext: &str) -> Result<String, String> {
+    if !tesseract_available() {
+        return Err("tesseract is not installed".to_string());
+    }
+    let safe_ext = match ext.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" => ext.to_ascii_lowercase(),
+        _ => "png".to_string(),
+    };
+    let pid = std::process::id();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let work_dir = std::env::temp_dir().join(format!("axion_img_ocr_{pid}_{stamp}"));
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| format!("failed to create image OCR temp dir: {e}"))?;
+
+    let result = (|| -> Result<String, String> {
+        let img_path = work_dir.join(format!("input.{safe_ext}"));
+        std::fs::write(&img_path, image_bytes)
+            .map_err(|e| format!("failed to write temp image: {e}"))?;
+        let out = std::process::Command::new("tesseract")
+            .arg(&img_path)
+            .arg("stdout")
+            .args(["--psm", "3", "-l", "eng"])
+            .output()
+            .map_err(|e| format!("tesseract failed to launch: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("tesseract failed: {}", stderr.trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })();
+
+    let _ = std::fs::remove_dir_all(&work_dir);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

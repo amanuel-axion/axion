@@ -226,22 +226,35 @@ export function App() {
       return picked.map((p) => p.text).join("\n[...]\n");
     };
 
-    const MAX_CTX_PER_MSG = 3000;
-    const apiMessages: ApiMessage[] = history
-      .filter((m) => m.content.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
-      .map((m) => {
-        if (!m.attachments || m.attachments.length === 0) {
-          return { role: m.role, content: m.content };
-        }
-        const perFile = Math.max(600, Math.floor(MAX_CTX_PER_MSG / m.attachments.length));
-        const attParts = m.attachments.map((f) => {
-          const excerpt = selectRelevantExcerpt(f.content, m.content, perFile);
-          const note = excerpt.length < f.content.length ? ` (relevant excerpt of ${f.content.length.toLocaleString()} chars)` : "";
-          return `[Attached file: ${f.name}${note}]\n${excerpt}`;
-        });
-        const question = m.content.trim() || "Summarize the key points of the attached file(s).";
-        return { role: m.role, content: `${attParts.join("\n\n")}\n\n${question}` };
+    const MAX_CTX_PER_MSG = 2000;
+    const filteredHistory = history.filter(
+      (m) => m.content.trim().length > 0 || (m.attachments?.length ?? 0) > 0,
+    );
+    let lastAttIdx = -1;
+    for (let i = filteredHistory.length - 1; i >= 0; i -= 1) {
+      if ((filteredHistory[i].attachments?.length ?? 0) > 0) {
+        lastAttIdx = i;
+        break;
+      }
+    }
+    const apiMessages: ApiMessage[] = filteredHistory.map((m, idx) => {
+      if (!m.attachments || m.attachments.length === 0) {
+        return { role: m.role, content: m.content };
+      }
+      if (idx !== lastAttIdx) {
+        const names = m.attachments.map((f) => f.name).join(", ");
+        const question = m.content.trim() || "Summarized previously attached file(s).";
+        return { role: m.role, content: `[Previously attached: ${names}]\n${question}` };
+      }
+      const perFile = Math.max(500, Math.floor(MAX_CTX_PER_MSG / m.attachments.length));
+      const attParts = m.attachments.map((f) => {
+        const excerpt = selectRelevantExcerpt(f.content, m.content, perFile);
+        const note = excerpt.length < f.content.length ? ` (relevant excerpt of ${f.content.length.toLocaleString()} chars)` : "";
+        return `[Attached file: ${f.name}${note}]\n${excerpt}`;
       });
+      const question = m.content.trim() || "Summarize the key points of the attached file(s).";
+      return { role: m.role, content: `${attParts.join("\n\n")}\n\n${question}` };
+    });
 
     const controller = new AbortController();
     abortRef.current = controller;
