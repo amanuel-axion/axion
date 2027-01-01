@@ -380,6 +380,110 @@ pub fn dot_q6_k_q8_row(row: &[u8], y_blocks: &[Q8ActBlock], x_fallback: &[f32]) 
     crate::kernels::q6_k::dot_q6_k_row(row, x_fallback)
 }
 
+
+/// Row/stride geometry for batched quantized matrix multiplication.
+#[derive(Debug, Clone, Copy)]
+pub struct BatchMatmulLayout {
+    pub start_row: usize,
+    pub row_count: usize,
+    pub total_rows: usize,
+    pub row_bytes: usize,
+}
+
+/// Multiplies a slice of `Q4_K` rows by a batch of `Q8` activation vectors in L1 cache.
+pub fn matmul_q4_k_q8_batch_rows(
+    data: &[u8],
+    y_batch: &[Vec<Q8ActBlock>],
+    x_fallbacks: &[&[f32]],
+    out: &mut [f32],
+    layout: BatchMatmulLayout,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+    {
+        // SAFETY: Runtime check above confirmed AVX2, FMA, and F16C support.
+        unsafe {
+            matmul_q4_k_q8_batch_rows_avx2(data, y_batch, out, layout);
+        }
+        return;
+    }
+    let _ = y_batch;
+    for offset in 0..layout.row_count {
+        let r = layout.start_row + offset;
+        let row = &data[r * layout.row_bytes..(r + 1) * layout.row_bytes];
+        for (b, x) in x_fallbacks.iter().enumerate() {
+            out[b * layout.total_rows + r] = crate::kernels::q4_k::dot_q4_k_row(row, x);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn matmul_q4_k_q8_batch_rows_avx2(
+    data: &[u8],
+    y_batch: &[Vec<Q8ActBlock>],
+    out: &mut [f32],
+    layout: BatchMatmulLayout,
+) {
+    for offset in 0..layout.row_count {
+        let r = layout.start_row + offset;
+        let row = &data[r * layout.row_bytes..(r + 1) * layout.row_bytes];
+        for (b, y_blocks) in y_batch.iter().enumerate() {
+            // SAFETY: Caller verified AVX2+FMA+F16C support.
+            out[b * layout.total_rows + r] = unsafe { dot_q4_k_q8_row_avx2(row, y_blocks) };
+        }
+    }
+}
+
+/// Multiplies a slice of `Q6_K` rows by a batch of `Q8` activation vectors in L1 cache.
+pub fn matmul_q6_k_q8_batch_rows(
+    data: &[u8],
+    y_batch: &[Vec<Q8ActBlock>],
+    x_fallbacks: &[&[f32]],
+    out: &mut [f32],
+    layout: BatchMatmulLayout,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+    {
+        // SAFETY: Runtime check above confirmed AVX2, FMA, and F16C support.
+        unsafe {
+            matmul_q6_k_q8_batch_rows_avx2(data, y_batch, out, layout);
+        }
+        return;
+    }
+    let _ = y_batch;
+    for offset in 0..layout.row_count {
+        let r = layout.start_row + offset;
+        let row = &data[r * layout.row_bytes..(r + 1) * layout.row_bytes];
+        for (b, x) in x_fallbacks.iter().enumerate() {
+            out[b * layout.total_rows + r] = crate::kernels::q6_k::dot_q6_k_row(row, x);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn matmul_q6_k_q8_batch_rows_avx2(
+    data: &[u8],
+    y_batch: &[Vec<Q8ActBlock>],
+    out: &mut [f32],
+    layout: BatchMatmulLayout,
+) {
+    for offset in 0..layout.row_count {
+        let r = layout.start_row + offset;
+        let row = &data[r * layout.row_bytes..(r + 1) * layout.row_bytes];
+        for (b, y_blocks) in y_batch.iter().enumerate() {
+            // SAFETY: Caller verified AVX2+FMA+F16C support.
+            out[b * layout.total_rows + r] = unsafe { dot_q6_k_q8_row_avx2(row, y_blocks) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
