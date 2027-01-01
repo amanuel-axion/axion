@@ -514,6 +514,10 @@ fn extract_pdf_hex_strings(block: &str, cmap: &HashMap<u32, char>, out: &mut Str
             .chars()
             .filter(|c| !c.is_ascii_whitespace())
             .collect();
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            pos = open + close_rel + 1;
+            continue;
+        }
         if hex.len() >= 2 && hex.len().is_multiple_of(2) {
             let step = if hex.len().is_multiple_of(4) && !cmap.is_empty() { 4 } else { 2 };
             let mut idx = 0usize;
@@ -907,6 +911,14 @@ pub struct Beta {
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].symbol.as_deref(), Some("# Intro"));
         assert_eq!(chunks[1].symbol.as_deref(), Some("## Details"));
+    }
+
+    #[test]
+    fn hex_string_ignores_non_hex_multibyte_without_panic() {
+        let mut out = String::new();
+        let cmap = HashMap::new();
+        extract_pdf_hex_strings("<\u{FFFD}abc\u{FFFD}> <4869>", &cmap, &mut out);
+        assert!(out.contains("Hi"));
     }
 
     #[test]
