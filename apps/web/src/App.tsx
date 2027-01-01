@@ -188,21 +188,35 @@ export function App() {
     const selectRelevantExcerpt = (content: string, query: string, maxChars: number): string => {
       if (content.length <= maxChars) return content;
       const chunks: string[] = [];
-      const step = 600;
+      const step = 500;
       for (let i = 0; i < content.length; i += step) {
-        chunks.push(content.slice(i, i + 750));
+        chunks.push(content.slice(i, i + 620));
       }
+      const STOP = new Set([
+        "the", "and", "for", "this", "that", "with", "from", "what", "about",
+        "tell", "give", "show", "explain", "summarize", "summary", "overview",
+        "read", "file", "pdf", "doc", "document", "page", "pages", "all", "can",
+        "you", "please", "help", "first", "main", "key", "points", "into",
+      ]);
       const qTerms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/)
-        .filter((t) => t.length >= 3);
+        .filter((t) => t.length >= 3 && !STOP.has(t));
       if (qTerms.length === 0) {
-        // No specific question: send start + middle + end so summaries cover the whole file.
-        const head = content.slice(0, Math.floor(maxChars * 0.5));
-        const midStart = Math.max(0, Math.floor(content.length / 2 - maxChars * 0.125));
-        const mid = content.slice(midStart, midStart + Math.floor(maxChars * 0.25));
-        const tail = content.slice(Math.max(0, content.length - Math.floor(maxChars * 0.25)));
-        return `${head}\n[... middle excerpt ...]\n${mid}\n[... end excerpt ...]\n${tail}`;
+        // Universal whole-document digest: evenly-spaced slices across 0%, 25%, 50%, 75%, end.
+        const sliceCount = 5;
+        const perSlice = Math.max(120, Math.floor(maxChars / sliceCount));
+        const anchors = [0, 0.25, 0.5, 0.75, 1.0];
+        return anchors
+          .map((frac, idx) => {
+            const start =
+              idx === sliceCount - 1
+                ? Math.max(0, content.length - perSlice)
+                : Math.min(Math.max(0, content.length - perSlice), Math.floor(content.length * frac));
+            const label = Math.round(frac * 100);
+            return `[Section ~${label}%]\n${content.slice(start, start + perSlice)}`;
+          })
+          .join("\n\n");
       }
       const scored = chunks
         .map((text, idx) => {
