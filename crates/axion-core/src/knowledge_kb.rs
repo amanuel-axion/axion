@@ -231,7 +231,8 @@ pub fn augment_messages_with_kb(messages: &[crate::template::ChatMessage]) -> Ve
         .rev()
         .find(|m| m.role == ChatRole::User)
         .map_or("", |m| m.content.as_str());
-    if last_user.is_empty() {
+    // Skip injecting static KB cards when the user already attached a document/file excerpt.
+    if last_user.is_empty() || last_user.contains("[Attached file:") {
         return messages.to_vec();
     }
 
