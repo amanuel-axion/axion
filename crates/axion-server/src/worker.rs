@@ -269,26 +269,52 @@ fn run_job(
     let mut rng_state = job.seed;
 
     let mut last_next = 0usize;
-    for (step, &id) in prompt_ids[start_pos..].iter().enumerate() {
-        if session.position() >= handle.model.max_seq_len() {
-            break;
-        }
-        // Standard SSE comment heartbeat: ignored by browsers, detects client abort/Stop instantly.
-        if step > 0
-            && step.is_multiple_of(8)
-            && job.stream.write_all(b":\n\n").and_then(|()| job.stream.flush()).is_err()
-        {
-            if let ActiveSession::Transformer(ref mut s) = session {
-                let _ = s.swap_kv_cache(start_pos + step, cached_k, cached_v);
-                *cached_tokens = prompt_ids[..start_pos + step].to_vec();
+    let prefill_slice = &prompt_ids[start_pos..];
+    match &mut session {
+        ActiveSession::Transformer(ref mut s) => {
+            let batch_size: usize = 16;
+            let mut offset = 0usize;
+            while offset < prefill_slice.len() && s.position() < handle.model.max_seq_len() {
+                if offset > 0
+                    && job.stream.write_all(b":\n\n").and_then(|()| job.stream.flush()).is_err()
+                {
+                    let done_pos = start_pos + offset;
+                    s.save_kv_prefix(cached_k, cached_v);
+                    *cached_tokens = prompt_ids[..done_pos].to_vec();
+                    return;
+                }
+                let room = handle.model.max_seq_len().saturating_sub(s.position());
+                let take = batch_size.min(prefill_slice.len() - offset).min(room);
+                let chunk = &prefill_slice[offset..offset + take];
+                let is_last = offset + take >= prefill_slice.len() || take == room;
+                let Ok(logits) = s.forward_batch(chunk, is_last) else {
+                    let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
+                    return;
+                };
+                if is_last {
+                    last_next = sample_token(logits, sampler, &mut rng_state);
+                }
+                offset += take;
             }
-            return;
         }
-        let Ok(logits) = session.forward(id, &handle.model) else {
-            let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
-            return;
-        };
-        last_next = sample_token(logits, sampler, &mut rng_state);
+        ActiveSession::Mamba2 { .. } => {
+            for (step, &id) in prefill_slice.iter().enumerate() {
+                if session.position() >= handle.model.max_seq_len() {
+                    break;
+                }
+                if step > 0
+                    && step.is_multiple_of(8)
+                    && job.stream.write_all(b":\n\n").and_then(|()| job.stream.flush()).is_err()
+                {
+                    return;
+                }
+                let Ok(logits) = session.forward(id, &handle.model) else {
+                    let _ = send_sse_event(&mut job.stream, "error", r#"{"error":"forward failed"}"#);
+                    return;
+                };
+                last_next = sample_token(logits, sampler, &mut rng_state);
+            }
+        }
     }
 
     // Save exact prefill KV state so the next follow-up turn skips reading this prefix.

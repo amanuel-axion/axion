@@ -19,7 +19,7 @@ use crate::kernels::bitnet::{
 use crate::kernels::q4_k::{dequantize_q4_k_block, Q4_K_BLOCK_BYTES, Q4_K_BLOCK_ELEMS};
 use crate::kernels::q6_k::{dequantize_q6_k_block, Q6_K_BLOCK_BYTES, Q6_K_BLOCK_ELEMS};
 use crate::kernels::q8_0::{dequantize_q8_0_block, f16_to_f32, Q8_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS};
-use crate::kernels::q8_act::{matmul_q4_k_q8_rows, matmul_q6_k_q8_rows, quantize_activations, Q8ActBlock};
+use crate::kernels::q8_act::{matmul_q4_k_q8_batch_rows, matmul_q4_k_q8_rows, matmul_q6_k_q8_batch_rows, matmul_q6_k_q8_rows, BatchMatmulLayout, quantize_activations, Q8ActBlock};
 use crate::math::{apply_rope_neox, apply_rope_with_freqs, rmsnorm, silu, softmax_in_place};
 use crate::tokenizer::Tokenizer;
 
@@ -251,6 +251,7 @@ fn read_f32_range(mmap: &Mmap, range: Range<usize>) -> Vec<f32> {
     out
 }
 
+type MatmulQ8BatchRowsFn = fn(&[u8], &[Vec<Q8ActBlock>], &[&[f32]], &mut [f32], BatchMatmulLayout);
 type MatmulQ8ActRowsFn = fn(&[u8], &[Q8ActBlock], &[f32], &mut [f32], usize, usize);
 
 fn matmul_quant_q8_act(
@@ -651,6 +652,84 @@ impl LlamaModel {
         }
     }
 
+    fn matmul_batch(
+        &self,
+        view: &TensorView,
+        xs: &[f32],
+        batch: usize,
+        in_dim: usize,
+        out: &mut [f32],
+        out_dim: usize,
+    ) {
+        if batch <= 1 || !matches!(view.kind, GgmlType::Q4K | GgmlType::Q6K) {
+            for b in 0..batch {
+                let x_slice = &xs[b * in_dim..(b + 1) * in_dim];
+                let o_slice = &mut out[b * out_dim..(b + 1) * out_dim];
+                self.matmul(view, x_slice, o_slice);
+            }
+            return;
+        }
+        let (block_elems, block_bytes, batch_fn) =
+            match view.kind {
+                GgmlType::Q4K => (Q4_K_BLOCK_ELEMS, Q4_K_BLOCK_BYTES, matmul_q4_k_q8_batch_rows as MatmulQ8BatchRowsFn),
+                _ => (Q6_K_BLOCK_ELEMS, Q6_K_BLOCK_BYTES, matmul_q6_k_q8_batch_rows as MatmulQ8BatchRowsFn),
+            };
+        let row_bytes = (in_dim / block_elems) * block_bytes;
+        let data = &self.mmap[view.range.clone()];
+        let mut y_batch: Vec<Vec<Q8ActBlock>> = Vec::with_capacity(batch);
+        let mut x_refs: Vec<&[f32]> = Vec::with_capacity(batch);
+        for b in 0..batch {
+            let x_slice = &xs[b * in_dim..(b + 1) * in_dim];
+            let mut y = Vec::new();
+            quantize_activations(x_slice, &mut y);
+            y_batch.push(y);
+            x_refs.push(x_slice);
+        }
+        if out_dim < 64 || self.n_threads <= 1 {
+            batch_fn(
+                data,
+                &y_batch,
+                &x_refs,
+                out,
+                BatchMatmulLayout {
+                    start_row: 0,
+                    row_count: out_dim,
+                    total_rows: out_dim,
+                    row_bytes,
+                },
+            );
+            return;
+        }
+        let chunk = out_dim.div_ceil(self.n_threads);
+        let workers = self.n_threads.min(out_dim.div_ceil(chunk));
+        let out_addr = out.as_mut_ptr() as usize;
+        let pool = par::global_par_pool();
+        pool.parallel_for(workers, &|tid| {
+            let r_start = tid * chunk;
+            let r_end = (r_start + chunk).min(out_dim);
+            if r_start >= r_end {
+                return;
+            }
+            // SAFETY: each worker writes strictly disjoint row indices [r_start..r_end) within every
+            // batch slot `b * out_dim + r`, and `parallel_for` blocks until every worker finishes.
+            let out_slice = unsafe {
+                std::slice::from_raw_parts_mut(out_addr as *mut f32, batch * out_dim)
+            };
+            batch_fn(
+                data,
+                &y_batch,
+                &x_refs,
+                out_slice,
+                BatchMatmulLayout {
+                    start_row: r_start,
+                    row_count: r_end - r_start,
+                    total_rows: out_dim,
+                    row_bytes,
+                },
+            );
+        });
+    }
+
     fn matmul(&self, view: &TensorView, x: &[f32], out: &mut [f32]) {
         match view.kind {
             GgmlType::Q8_0 => {
@@ -1026,6 +1105,205 @@ impl InferenceSession<'_> {
         rmsnorm(&mut self.xb, &self.x, &m.output_norm, m.rms_eps);
         m.matmul(&m.output_head, &self.xb, &mut self.logits);
         self.pos += 1;
+        Ok(&self.logits)
+    }
+
+    /// Batched prompt prefill keeping quantized weight rows hot in L1 cache across `token_ids`.
+    ///
+    /// Skips the final `output_head` matmul when `compute_logits` is `false`.
+    pub fn forward_batch(
+        &mut self,
+        token_ids: &[usize],
+        compute_logits: bool,
+    ) -> EngineResult<&[f32]> {
+        let m = self.model;
+        let batch = token_ids.len();
+        if batch == 0 {
+            return Ok(&self.logits);
+        }
+        let has_moe = m.layers.iter().any(|l| l.moe.is_some());
+        if batch == 1 || has_moe {
+            for &id in token_ids {
+                let _ = self.forward(id)?;
+            }
+            return Ok(&self.logits);
+        }
+        for &id in token_ids {
+            if id >= m.vocab_size {
+                return Err(EngineError::InvalidTokenId {
+                    token_id: id,
+                    vocab_size: m.vocab_size,
+                });
+            }
+        }
+        if self.pos + batch > m.max_seq_len {
+            return Err(EngineError::SequenceOverflow {
+                pos: self.pos + batch,
+                max_seq_len: m.max_seq_len,
+            });
+        }
+
+        let start_pos = self.pos;
+        let dim = m.dim;
+        let kv_dim = self.kv_dim;
+        let hidden = m.hidden_dim;
+        let q_dim = m.n_heads * m.head_dim;
+        let gqa_ratio = m.n_heads / m.n_kv_heads;
+        let attn_scale = 1.0f32 / (m.head_dim as f32).sqrt();
+        let rf = m.rope_freqs.as_deref();
+        let rope_fn = if m.use_neox_rope {
+            apply_rope_neox
+        } else {
+            apply_rope_with_freqs
+        };
+
+        let mut x_buf = vec![0.0f32; batch * dim];
+        let mut xb_buf = vec![0.0f32; batch * dim];
+        let mut xb2_buf = vec![0.0f32; batch * dim];
+        let mut q_buf = vec![0.0f32; batch * q_dim];
+        let mut k_buf = vec![0.0f32; batch * kv_dim];
+        let mut v_buf = vec![0.0f32; batch * kv_dim];
+        let mut hb_buf = vec![0.0f32; batch * hidden];
+        let mut hb2_buf = vec![0.0f32; batch * hidden];
+
+        for (b, &id) in token_ids.iter().enumerate() {
+            m.embed_token(id, &mut x_buf[b * dim..(b + 1) * dim]);
+        }
+
+        for (l, lw) in m.layers.iter().enumerate() {
+            for b in 0..batch {
+                rmsnorm(
+                    &mut xb_buf[b * dim..(b + 1) * dim],
+                    &x_buf[b * dim..(b + 1) * dim],
+                    &lw.attn_norm,
+                    m.rms_eps,
+                );
+            }
+            m.matmul_batch(&lw.attn_q, &xb_buf, batch, dim, &mut q_buf, q_dim);
+            m.matmul_batch(&lw.attn_k, &xb_buf, batch, dim, &mut k_buf, kv_dim);
+            m.matmul_batch(&lw.attn_v, &xb_buf, batch, dim, &mut v_buf, kv_dim);
+
+            let base_off = l * m.max_seq_len * kv_dim;
+            for b in 0..batch {
+                let pos = start_pos + b;
+                let q_tok = &mut q_buf[b * q_dim..(b + 1) * q_dim];
+                let k_tok = &mut k_buf[b * kv_dim..(b + 1) * kv_dim];
+                let v_tok = &mut v_buf[b * kv_dim..(b + 1) * kv_dim];
+                if let Some(bias) = &lw.attn_q_bias {
+                    for (d, &bv) in q_tok.iter_mut().zip(bias.iter()) {
+                        *d += bv;
+                    }
+                }
+                if let Some(bias) = &lw.attn_k_bias {
+                    for (d, &bv) in k_tok.iter_mut().zip(bias.iter()) {
+                        *d += bv;
+                    }
+                }
+                if let Some(bias) = &lw.attn_v_bias {
+                    for (d, &bv) in v_tok.iter_mut().zip(bias.iter()) {
+                        *d += bv;
+                    }
+                }
+                if let Some(ref q_norm) = lw.attn_q_norm {
+                    let norm_in = q_tok.to_vec();
+                    rmsnorm(q_tok, &norm_in, q_norm, m.rms_eps);
+                }
+                if let Some(ref k_norm) = lw.attn_k_norm {
+                    let norm_in = k_tok.to_vec();
+                    rmsnorm(k_tok, &norm_in, k_norm, m.rms_eps);
+                }
+                for h in 0..m.n_heads {
+                    let st = h * m.head_dim;
+                    rope_fn(&mut q_tok[st..st + m.head_dim], pos, m.rope_freq_base, rf);
+                }
+                for h in 0..m.n_kv_heads {
+                    let st = h * m.head_dim;
+                    rope_fn(&mut k_tok[st..st + m.head_dim], pos, m.rope_freq_base, rf);
+                }
+                let cur_off = base_off + pos * kv_dim;
+                self.k_cache[cur_off..cur_off + kv_dim].copy_from_slice(k_tok);
+                self.v_cache[cur_off..cur_off + kv_dim].copy_from_slice(v_tok);
+            }
+
+            xb_buf.fill(0.0);
+            for b in 0..batch {
+                let pos = start_pos + b;
+                let q_tok = &q_buf[b * q_dim..(b + 1) * q_dim];
+                let out_tok = &mut xb_buf[b * dim..(b + 1) * dim];
+                for h in 0..m.n_heads {
+                    let q_head = &q_tok[h * m.head_dim..(h + 1) * m.head_dim];
+                    let kvh = h / gqa_ratio;
+                    let scores = &mut self.att[..=pos];
+                    for (t, score) in scores.iter_mut().enumerate() {
+                        let k_start = base_off + t * kv_dim + kvh * m.head_dim;
+                        let k_head = &self.k_cache[k_start..k_start + m.head_dim];
+                        let dot: f32 = q_head.iter().zip(k_head.iter()).map(|(a, b)| a * b).sum();
+                        *score = dot * attn_scale;
+                    }
+                    softmax_in_place(scores);
+                    let out_head = &mut out_tok[h * m.head_dim..(h + 1) * m.head_dim];
+                    for (t, &w) in scores.iter().enumerate() {
+                        let v_start = base_off + t * kv_dim + kvh * m.head_dim;
+                        let v_head = &self.v_cache[v_start..v_start + m.head_dim];
+                        for (dst, &val) in out_head.iter_mut().zip(v_head.iter()) {
+                            *dst = w.mul_add(val, *dst);
+                        }
+                    }
+                }
+                if let Some(ref sub_norm) = lw.attn_sub_norm {
+                    let norm_in = out_tok.to_vec();
+                    rmsnorm(out_tok, &norm_in, sub_norm, m.rms_eps);
+                }
+            }
+
+            m.matmul_batch(&lw.attn_output, &xb_buf, batch, dim, &mut xb2_buf, dim);
+            for (dst, &delta) in x_buf.iter_mut().zip(xb2_buf.iter()) {
+                *dst += delta;
+            }
+
+            for b in 0..batch {
+                rmsnorm(
+                    &mut xb_buf[b * dim..(b + 1) * dim],
+                    &x_buf[b * dim..(b + 1) * dim],
+                    &lw.ffn_norm,
+                    m.rms_eps,
+                );
+            }
+            if let (Some(ffn_gate), Some(ffn_up), Some(ffn_down)) =
+                (&lw.ffn_gate, &lw.ffn_up, &lw.ffn_down)
+            {
+                m.matmul_batch(ffn_gate, &xb_buf, batch, dim, &mut hb_buf, hidden);
+                m.matmul_batch(ffn_up, &xb_buf, batch, dim, &mut hb2_buf, hidden);
+                if m.is_bitnet {
+                    for (g, &u) in hb_buf.iter_mut().zip(hb2_buf.iter()) {
+                        let rr = g.max(0.0);
+                        *g = (rr * rr) * u;
+                    }
+                } else {
+                    for (g, &u) in hb_buf.iter_mut().zip(hb2_buf.iter()) {
+                        *g = silu(*g) * u;
+                    }
+                }
+                if let Some(ref sub_norm) = lw.ffn_sub_norm {
+                    for b in 0..batch {
+                        let hs = &mut hb_buf[b * hidden..(b + 1) * hidden];
+                        let norm_in = hs.to_vec();
+                        rmsnorm(hs, &norm_in, sub_norm, m.rms_eps);
+                    }
+                }
+                m.matmul_batch(ffn_down, &hb_buf, batch, hidden, &mut xb_buf, dim);
+                for (dst, &delta) in x_buf.iter_mut().zip(xb_buf.iter()) {
+                    *dst += delta;
+                }
+            }
+        }
+
+        if compute_logits {
+            let last_x = &x_buf[(batch - 1) * dim..batch * dim];
+            rmsnorm(&mut self.xb, last_x, &m.output_norm, m.rms_eps);
+            m.matmul(&m.output_head, &self.xb, &mut self.logits);
+        }
+        self.pos = start_pos + batch;
         Ok(&self.logits)
     }
 }
