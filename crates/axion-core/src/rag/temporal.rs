@@ -112,6 +112,86 @@ impl TemporalGraph {
     pub const fn is_empty(&self) -> bool {
         self.facts.is_empty()
     }
+
+    /// Exports all fact versions as an escaped line-oriented payload for `AXM2` sealing.
+    pub fn export_tsv(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for f in &self.facts {
+            let until = f
+                .valid_until
+                .map_or_else(|| "none".to_string(), |v| v.to_string());
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+            let line = format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                f.id,
+                f.valid_from,
+                until,
+                esc(&f.subject),
+                esc(&f.predicate),
+                esc(&f.object),
+                esc(&f.source)
+            );
+            out.push_str(&line);
+        }
+        out.into_bytes()
+    }
+
+    /// Restores a `TemporalGraph` from an `export_tsv` payload.
+    pub fn import_tsv(bytes: &[u8]) -> Result<Self, SnapshotError> {
+        let text = std::str::from_utf8(bytes).map_err(|_| SnapshotError::AuthFailed)?;
+        let mut facts = Vec::new();
+        let mut max_id = 0u64;
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 7 {
+                return Err(SnapshotError::Truncated);
+            }
+            let id = parts[0].parse::<u64>().map_err(|_| SnapshotError::Truncated)?;
+            let valid_from = parts[1].parse::<u64>().map_err(|_| SnapshotError::Truncated)?;
+            let valid_until = if parts[2] == "none" {
+                None
+            } else {
+                Some(parts[2].parse::<u64>().map_err(|_| SnapshotError::Truncated)?)
+            };
+            let unesc = |s: &str| {
+                let mut res = String::with_capacity(s.len());
+                let mut chars = s.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('t') => res.push('\t'),
+                            Some('n') => res.push('\n'),
+                            Some('\\') | None => res.push('\\'),
+                            Some(other) => {
+                                res.push('\\');
+                                res.push(other);
+                            }
+                        }
+                    } else {
+                        res.push(c);
+                    }
+                }
+                res
+            };
+            max_id = max_id.max(id);
+            facts.push(TemporalFact {
+                id,
+                subject: unesc(parts[3]),
+                predicate: unesc(parts[4]),
+                object: unesc(parts[5]),
+                valid_from,
+                valid_until,
+                source: unesc(parts[6]),
+            });
+        }
+        Ok(Self {
+            next_id: max_id.saturating_add(1),
+            facts,
+        })
+    }
 }
 
 /// Errors returned when sealing or opening an `AXM2` v2 envelope.
@@ -315,5 +395,23 @@ mod tests {
 
         env[0] = b'X';
         assert_eq!(open_axm2(&env, &key), Err(SnapshotError::BadMagic));
+    }
+
+    #[test]
+    fn tsv_roundtrip_inside_axm2_envelope() {
+        let mut g = TemporalGraph::new();
+        g.record_fact("axion", "feature", "v1_rag", 10, "git:f67ed86");
+        g.record_fact("axion", "feature", "v2_axm2", 20, "git:963b462");
+        let key = [0x55u8; 32];
+        let nonce = [0x22u8; 12];
+        let sealed = seal_axm2(&g.export_tsv(), &key, &nonce);
+        let opened = open_axm2(&sealed, &key).unwrap_or_default();
+        let restored = TemporalGraph::import_tsv(&opened).unwrap_or_default();
+        assert_eq!(restored.len(), 2);
+        let diff = restored.diff_between(15, 25);
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].object, "v2_axm2");
+        assert_eq!(diff.retired.len(), 1);
+        assert_eq!(diff.retired[0].object, "v1_rag");
     }
 }

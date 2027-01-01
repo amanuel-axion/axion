@@ -36,9 +36,7 @@ impl ServerState {
             active,
             pool,
             max_seq,
-            temporal: Arc::new(RwLock::new(
-                axion_core::rag::temporal::TemporalGraph::new(),
-            )),
+            temporal: Arc::new(RwLock::new(load_default_temporal_graph())),
         }
     }
 
@@ -69,6 +67,7 @@ pub fn handle_request(
         ("POST", "/api/temporal/fact") => handle_temporal_fact(state, stream, &req.body),
         ("POST", "/api/temporal/diff") => handle_temporal_diff(state, stream, &req.body),
         ("POST", "/api/temporal/snapshot") => handle_temporal_snapshot(state, stream, &req.body),
+        ("POST", "/api/temporal/restore") => handle_temporal_restore(state, stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
             if !serve_static_file(stream, dist_dir, p) {
@@ -1088,13 +1087,7 @@ fn handle_temporal_snapshot(state: &ServerState, stream: &mut TcpStream, body: &
         write_json(stream, "500 Internal Server Error", r#"{"error":"graph lock failed"}"#);
         return;
     };
-    let facts_json: Vec<String> = graph
-        .diff_between(0, u64::MAX)
-        .added
-        .iter()
-        .map(format_fact_json)
-        .collect();
-    let payload = format!("[{}]", facts_json.join(",")).into_bytes();
+    let payload = graph.export_tsv();
     let envelope = axion_core::rag::temporal::seal_axm2(&payload, &key, &nonce);
     let verified = axion_core::rag::temporal::open_axm2(&envelope, &key).is_ok();
     let path = Path::new("data/temporal_snapshot.axm2");
@@ -1106,5 +1099,45 @@ fn handle_temporal_snapshot(state: &ServerState, stream: &mut TcpStream, body: &
         r#"{{"magic":"AXM2","version":2,"bytes":{},"verified":{verified},"saved":{saved},"path":"data/temporal_snapshot.axm2"}}"#,
         envelope.len()
     );
+    write_json(stream, "200 OK", &json);
+}
+
+
+fn load_default_temporal_graph() -> axion_core::rag::temporal::TemporalGraph {
+    let path = Path::new("data/temporal_snapshot.axm2");
+    let Ok(raw) = std::fs::read(path) else {
+        return axion_core::rag::temporal::TemporalGraph::new();
+    };
+    let key = derive_snapshot_key("axion-local-key");
+    let Ok(plain) = axion_core::rag::temporal::open_axm2(&raw, &key) else {
+        return axion_core::rag::temporal::TemporalGraph::new();
+    };
+    axion_core::rag::temporal::TemporalGraph::import_tsv(&plain).unwrap_or_default()
+}
+
+fn handle_temporal_restore(state: &ServerState, stream: &mut TcpStream, body: &str) {
+    let passphrase =
+        extract_json_string(body, "passphrase").unwrap_or_else(|| "axion-local-key".to_string());
+    let key = derive_snapshot_key(&passphrase);
+    let path = Path::new("data/temporal_snapshot.axm2");
+    let Ok(raw) = std::fs::read(path) else {
+        write_json(stream, "404 Not Found", r#"{"error":"snapshot file not found"}"#);
+        return;
+    };
+    let Ok(plain) = axion_core::rag::temporal::open_axm2(&raw, &key) else {
+        write_json(stream, "401 Unauthorized", r#"{"error":"wrong passphrase or tampered AXM2 snapshot"}"#);
+        return;
+    };
+    let Ok(restored) = axion_core::rag::temporal::TemporalGraph::import_tsv(&plain) else {
+        write_json(stream, "422 Unprocessable Entity", r#"{"error":"corrupt temporal payload"}"#);
+        return;
+    };
+    let total = restored.len();
+    let Ok(mut graph) = state.temporal.write() else {
+        write_json(stream, "500 Internal Server Error", r#"{"error":"graph lock failed"}"#);
+        return;
+    };
+    *graph = restored;
+    let json = format!(r#"{{"restored":true,"total_versions":{total},"path":"data/temporal_snapshot.axm2"}}"#);
     write_json(stream, "200 OK", &json);
 }
