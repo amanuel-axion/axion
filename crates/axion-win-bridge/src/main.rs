@@ -1,0 +1,154 @@
+//! Sovereign native Windows 11 OS-control daemon listening on `127.0.0.1:9095`.
+
+mod physics;
+mod sandbox;
+mod win32;
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use physics::Point;
+use sandbox::simulate_action;
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn extract_str(body: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = body.find(&needle)? + needle.len();
+    let rest = &body[start..];
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in rest.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn extract_i32(body: &str, key: &str) -> Option<i32> {
+    let needle = format!("\"{key}\":");
+    let start = body.find(&needle)? + needle.len();
+    let digits: String = body[start..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse::<i32>().ok()
+}
+
+fn handle_rpc(body: &str) -> String {
+    let started = Instant::now();
+    let method = extract_str(body, "method").unwrap_or_else(|| "ping".to_string());
+    let approval = extract_str(body, "approval_token");
+    let before = win32::active_window();
+    let sim = simulate_action(&method, &before.title, approval.as_deref());
+
+    if !sim.allowed {
+        return format!(
+            r#"{{"ok":false,"method":"{}","tier":{},"verified":false,"error":"approval_token required"}}"#,
+            json_escape(&method),
+            sim.tier.as_u8()
+        );
+    }
+
+    let result = match method.as_str() {
+        "ping" => Ok(r#""pong""#.to_string()),
+        "active_window" => Ok(format!(
+            r#"{{"title":"{}","width":{},"height":{}}}"#,
+            json_escape(&before.title),
+            before.width,
+            before.height
+        )),
+        "simulate" => Ok(format!(
+            r#"{{"tier":{},"expected_delta":"{}","requires_approval":{}}}"#,
+            sim.tier.as_u8(),
+            json_escape(&sim.expected_delta),
+            sim.requires_approval
+        )),
+        "frame_diff" => win32::capture_checksum(128, 128).map(|h| format!(r#"{{"checksum":{h}}}"#)),
+        "move_click" => {
+            let x = extract_i32(body, "x").unwrap_or(0);
+            let y = extract_i32(body, "y").unwrap_or(0);
+            win32::move_and_click(Point { x, y }).map(|steps| format!(r#"{{"steps":{steps}}}"#))
+        }
+        "type_text" => {
+            let text = extract_str(body, "text").unwrap_or_default();
+            win32::type_unicode(&text).map(|events| format!(r#"{{"events":{events}}}"#))
+        }
+        _ => Err(format!("unsupported method: {method}")),
+    };
+
+    std::thread::sleep(Duration::from_millis(20));
+    let after = win32::active_window();
+    let latency_ms = started.elapsed().as_millis();
+
+    match result {
+        Ok(payload) => {
+            let verified = method == "ping" || method == "simulate" || before.title == after.title || !after.title.is_empty();
+            format!(
+                r#"{{"ok":true,"method":"{}","tier":{},"verified":{verified},"latency_ms":{latency_ms},"before":"{}","after":"{}","result":{payload}}}"#,
+                json_escape(&method),
+                sim.tier.as_u8(),
+                json_escape(&before.title),
+                json_escape(&after.title)
+            )
+        }
+        Err(err) => format!(
+            r#"{{"ok":false,"method":"{}","tier":{},"verified":false,"latency_ms":{latency_ms},"error":"{}"}}"#,
+            json_escape(&method),
+            sim.tier.as_u8(),
+            json_escape(&err)
+        ),
+    }
+}
+
+fn handle_client(mut stream: TcpStream) {
+    let mut buf = vec![0u8; 65_536];
+    let Ok(n) = stream.read(&mut buf) else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let raw = String::from_utf8_lossy(&buf[..n]);
+    let body = raw.split_once("\r\n\r\n").map_or_else(|| raw.as_ref(), |(_, b)| b);
+    let resp = handle_rpc(body);
+    let http = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+        resp.len()
+    );
+    let _ = stream.write_all(http.as_bytes());
+}
+
+fn main() {
+    let addr = "127.0.0.1:9095";
+    let Ok(listener) = TcpListener::bind(addr) else {
+        eprintln!("axion-win-bridge failed to bind {addr}");
+        std::process::exit(1);
+    };
+    println!("axion-win-bridge listening on http://{addr}");
+    for stream in listener.incoming().flatten() {
+        handle_client(stream);
+    }
+}

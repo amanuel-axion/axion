@@ -1,0 +1,11 @@
+[package]
+name = "axion-win-bridge"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "axion-win-bridge"
+path = "src/main.rs"
+
+[lints]
+workspace = true
