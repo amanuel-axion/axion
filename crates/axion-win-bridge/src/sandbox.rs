@@ -35,7 +35,7 @@ pub struct SimulationPreview {
 /// Classifies an RPC method into its 3-Tier Sandbox level.
 pub fn classify_method(method: &str) -> RiskTier {
     match method {
-        "ping" | "active_window" | "frame_diff" | "simulate" => RiskTier::Tier1ReadOnly,
+        "ping" | "active_window" | "frame_diff" | "focused_element" | "simulate" => RiskTier::Tier1ReadOnly,
         "move_click" | "type_text" => RiskTier::Tier2Reversible,
         _ => RiskTier::Tier3ApprovalRequired,
     }
@@ -57,6 +57,7 @@ pub fn simulate_action(
     let expected_delta = match method {
         "ping" => "verify daemon liveness (no OS mutation)".to_string(),
         "active_window" => "read foreground window title (no OS mutation)".to_string(),
+        "focused_element" => "inspect focused semantic UI element via IUIAutomation COM".to_string(),
         "frame_diff" => "capture region and compute pixel delta (no OS mutation)".to_string(),
         "move_click" => "cubic Bezier move + left click on target window".to_string(),
         "type_text" => "Unicode KEYEVENTF_UNICODE keystrokes with 25-65ms cadence".to_string(),

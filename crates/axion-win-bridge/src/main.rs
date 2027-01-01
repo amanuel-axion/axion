@@ -2,6 +2,7 @@
 
 mod physics;
 mod sandbox;
+mod uia;
 mod win32;
 
 use std::io::{Read, Write};
@@ -87,6 +88,19 @@ fn handle_rpc(body: &str) -> String {
             sim.requires_approval
         )),
         "frame_diff" => win32::capture_checksum(128, 128).map(|h| format!(r#"{{"checksum":{h}}}"#)),
+        "focused_element" => uia::focused_element().map(|el| {
+            format!(
+                r#"{{"name":"{}","control_type":"{}","control_type_id":{},"pid":{},"rect":{{"left":{},"top":{},"right":{},"bottom":{}}}}}"#,
+                json_escape(&el.name),
+                uia::control_type_name(el.control_type_id),
+                el.control_type_id,
+                el.pid,
+                el.rect.left,
+                el.rect.top,
+                el.rect.right,
+                el.rect.bottom
+            )
+        }),
         "move_click" => {
             let x = extract_i32(body, "x").unwrap_or(0);
             let y = extract_i32(body, "y").unwrap_or(0);
