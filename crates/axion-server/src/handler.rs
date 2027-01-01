@@ -68,6 +68,8 @@ pub fn handle_request(
         ("POST", "/api/temporal/diff") => handle_temporal_diff(state, stream, &req.body),
         ("POST", "/api/temporal/snapshot") => handle_temporal_snapshot(state, stream, &req.body),
         ("POST", "/api/temporal/restore") => handle_temporal_restore(state, stream, &req.body),
+        ("GET", "/api/win/status") => handle_win_status(stream),
+        ("POST", "/api/win/action") => handle_win_action(stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
             if !serve_static_file(stream, dist_dir, p) {
@@ -1140,4 +1142,88 @@ fn handle_temporal_restore(state: &ServerState, stream: &mut TcpStream, body: &s
     *graph = restored;
     let json = format!(r#"{{"restored":true,"total_versions":{total},"path":"data/temporal_snapshot.axm2"}}"#);
     write_json(stream, "200 OK", &json);
+}
+
+
+fn detect_win_bridge_addr() -> String {
+    if let Ok(env_addr) = std::env::var("AXION_WIN_BRIDGE") {
+        if !env_addr.trim().is_empty() {
+            return env_addr;
+        }
+    }
+    // Pure-Rust WSL2 default gateway lookup from `/proc/net/route` (zero subprocesses).
+    if let Ok(routes) = std::fs::read_to_string("/proc/net/route") {
+        for line in routes.lines().skip(1) {
+            let mut cols = line.split_whitespace();
+            let _iface = cols.next();
+            let dest = cols.next().unwrap_or("");
+            let gw_hex = cols.next().unwrap_or("");
+            if dest == "00000000" && gw_hex.len() == 8 {
+                if let Ok(raw) = u32::from_str_radix(gw_hex, 16) {
+                    let b = raw.to_le_bytes();
+                    return format!("{}.{}.{}.{}:9095", b[0], b[1], b[2], b[3]);
+                }
+            }
+        }
+    }
+    "127.0.0.1:9095".to_string()
+}
+
+fn call_win_bridge(payload: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    let addr = detect_win_bridge_addr();
+    let sock = addr
+        .parse()
+        .map_err(|e| format!("invalid bridge addr `{addr}`: {e}"))?;
+    let mut tcp = TcpStream::connect_timeout(&sock, Duration::from_millis(500))
+        .map_err(|e| format!("win-bridge unreachable at {addr}: {e}"))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+    let req = format!(
+        "POST / HTTP/1.1
+Host: {addr}
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{payload}",
+        payload.len()
+    );
+    tcp.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    tcp.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let raw = String::from_utf8_lossy(&buf);
+    let body = raw
+        .split_once("
+
+")
+        .map_or_else(|| raw.as_ref(), |(_, b)| b);
+    Ok(body.to_string())
+}
+
+fn handle_win_status(stream: &mut TcpStream) {
+    match call_win_bridge(r#"{"method":"active_window"}"#) {
+        Ok(json) => write_json(stream, "200 OK", &json),
+        Err(err) => {
+            let json = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
+            write_json(stream, "503 Service Unavailable", &json);
+        }
+    }
+}
+
+fn handle_win_action(stream: &mut TcpStream, body: &str) {
+    let payload = if body.trim().is_empty() {
+        r#"{"method":"ping"}"#
+    } else {
+        body
+    };
+    match call_win_bridge(payload) {
+        Ok(json) => write_json(stream, "200 OK", &json),
+        Err(err) => {
+            let json = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
+            write_json(stream, "503 Service Unavailable", &json);
+        }
+    }
 }
