@@ -18,6 +18,7 @@ pub struct ServerState {
     pub active: Arc<RwLock<Arc<ModelHandle>>>,
     pub pool: WorkerPool,
     pub max_seq: usize,
+    pub temporal: Arc<RwLock<axion_core::rag::temporal::TemporalGraph>>,
 }
 
 impl ServerState {
@@ -35,6 +36,9 @@ impl ServerState {
             active,
             pool,
             max_seq,
+            temporal: Arc::new(RwLock::new(
+                axion_core::rag::temporal::TemporalGraph::new(),
+            )),
         }
     }
 
@@ -62,6 +66,9 @@ pub fn handle_request(
         ("POST", "/api/extract") => handle_extract(stream, &req.body),
         ("POST", "/api/rag/index") => handle_rag_index(stream, &req.body),
         ("POST", "/api/rag/query") => handle_rag_query(stream, &req.body),
+        ("POST", "/api/temporal/fact") => handle_temporal_fact(state, stream, &req.body),
+        ("POST", "/api/temporal/diff") => handle_temporal_diff(state, stream, &req.body),
+        ("POST", "/api/temporal/snapshot") => handle_temporal_snapshot(state, stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
             if !serve_static_file(stream, dist_dir, p) {
@@ -992,6 +999,112 @@ fn handle_extract(stream: &mut TcpStream, body: &str) {
         json_escape(&filename),
         json_escape(text),
         json_escape(&warning)
+    );
+    write_json(stream, "200 OK", &json);
+}
+
+
+fn format_fact_json(fact: &axion_core::rag::temporal::TemporalFact) -> String {
+    format!(
+        r#"{{"id":{},"subject":"{}","predicate":"{}","object":"{}","valid_from":{},"valid_until":{},"source":"{}"}}"#,
+        fact.id,
+        json_escape(&fact.subject),
+        json_escape(&fact.predicate),
+        json_escape(&fact.object),
+        fact.valid_from,
+        fact.valid_until
+            .map_or_else(|| "null".to_string(), |v| v.to_string()),
+        json_escape(&fact.source)
+    )
+}
+
+fn derive_snapshot_key(passphrase: &str) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    let mut acc = 0xcbf2_9ce4_8422_2325u64;
+    for (i, slot) in key.iter_mut().enumerate() {
+        let b = passphrase
+            .as_bytes()
+            .get(i % passphrase.len().max(1))
+            .copied()
+            .unwrap_or(0x5a);
+        acc = (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        acc ^= (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        *slot = (acc >> ((i % 8) * 8)) as u8;
+    }
+    key
+}
+
+fn handle_temporal_fact(state: &ServerState, stream: &mut TcpStream, body: &str) {
+    let Some(subject) = extract_json_string(body, "subject") else {
+        write_json(stream, "400 Bad Request", r#"{"error":"subject is required"}"#);
+        return;
+    };
+    let Some(predicate) = extract_json_string(body, "predicate") else {
+        write_json(stream, "400 Bad Request", r#"{"error":"predicate is required"}"#);
+        return;
+    };
+    let Some(object) = extract_json_string(body, "object") else {
+        write_json(stream, "400 Bad Request", r#"{"error":"object is required"}"#);
+        return;
+    };
+    let source = extract_json_string(body, "source").unwrap_or_else(|| "api".to_string());
+    let timestamp = extract_json_u64(body, "timestamp").unwrap_or(1);
+
+    let Ok(mut graph) = state.temporal.write() else {
+        write_json(stream, "500 Internal Server Error", r#"{"error":"graph lock failed"}"#);
+        return;
+    };
+    let id = graph.record_fact(subject, predicate, object, timestamp, source);
+    let total = graph.len();
+    let json = format!(r#"{{"id":{id},"total_versions":{total},"timestamp":{timestamp}}}"#);
+    write_json(stream, "200 OK", &json);
+}
+
+fn handle_temporal_diff(state: &ServerState, stream: &mut TcpStream, body: &str) {
+    let from_ts = extract_json_u64(body, "from_ts").unwrap_or(0);
+    let to_ts = extract_json_u64(body, "to_ts").unwrap_or(u64::MAX);
+    let Ok(graph) = state.temporal.read() else {
+        write_json(stream, "500 Internal Server Error", r#"{"error":"graph lock failed"}"#);
+        return;
+    };
+    let diff = graph.diff_between(from_ts, to_ts);
+    let added: Vec<String> = diff.added.iter().map(format_fact_json).collect();
+    let retired: Vec<String> = diff.retired.iter().map(format_fact_json).collect();
+    let json = format!(
+        r#"{{"from_ts":{from_ts},"to_ts":{to_ts},"added":[{}],"retired":[{}]}}"#,
+        added.join(","),
+        retired.join(",")
+    );
+    write_json(stream, "200 OK", &json);
+}
+
+fn handle_temporal_snapshot(state: &ServerState, stream: &mut TcpStream, body: &str) {
+    let passphrase =
+        extract_json_string(body, "passphrase").unwrap_or_else(|| "axion-local-key".to_string());
+    let key = derive_snapshot_key(&passphrase);
+    let nonce = [0x41u8, 0x58, 0x4d, 0x32, 0, 0, 0, 2, 1, 2, 3, 4];
+
+    let Ok(graph) = state.temporal.read() else {
+        write_json(stream, "500 Internal Server Error", r#"{"error":"graph lock failed"}"#);
+        return;
+    };
+    let facts_json: Vec<String> = graph
+        .diff_between(0, u64::MAX)
+        .added
+        .iter()
+        .map(format_fact_json)
+        .collect();
+    let payload = format!("[{}]", facts_json.join(",")).into_bytes();
+    let envelope = axion_core::rag::temporal::seal_axm2(&payload, &key, &nonce);
+    let verified = axion_core::rag::temporal::open_axm2(&envelope, &key).is_ok();
+    let path = Path::new("data/temporal_snapshot.axm2");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let saved = std::fs::write(path, &envelope).is_ok();
+    let json = format!(
+        r#"{{"magic":"AXM2","version":2,"bytes":{},"verified":{verified},"saved":{saved},"path":"data/temporal_snapshot.axm2"}}"#,
+        envelope.len()
     );
     write_json(stream, "200 OK", &json);
 }
