@@ -250,7 +250,7 @@ mod native {
         let mut count = 0usize;
         for (i, ch) in text.chars().enumerate() {
             let mut units = [0u16; 2];
-            for &unit in ch.encode_utf16(&mut units) {
+            for &mut unit in ch.encode_utf16(&mut units) {
                 let pair = [
                     Input {
                         input_type: INPUT_KEYBOARD,

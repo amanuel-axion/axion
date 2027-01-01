@@ -1,6 +1,7 @@
 //! Human-like mouse trajectory (cubic Bezier) and Unicode typing cadence math.
 
 /// A 2D desktop screen coordinate in pixels.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Point {
     pub x: i32,
