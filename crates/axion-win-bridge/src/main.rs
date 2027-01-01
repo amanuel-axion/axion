@@ -99,7 +99,9 @@ fn handle_rpc(body: &str) -> String {
         _ => Err(format!("unsupported method: {method}")),
     };
 
-    std::thread::sleep(Duration::from_millis(20));
+    if sim.tier != sandbox::RiskTier::Tier1ReadOnly {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let after = win32::active_window();
     let latency_ms = started.elapsed().as_millis();
 
@@ -142,13 +144,22 @@ fn handle_client(mut stream: TcpStream) {
 }
 
 fn main() {
-    let addr = "127.0.0.1:9095";
+    let addr = "0.0.0.0:9095";
     let Ok(listener) = TcpListener::bind(addr) else {
         eprintln!("axion-win-bridge failed to bind {addr}");
         std::process::exit(1);
     };
     println!("axion-win-bridge listening on http://{addr}");
     for stream in listener.incoming().flatten() {
-        handle_client(stream);
+        let allowed = stream.peer_addr().is_ok_and(|a| match a.ip() {
+            std::net::IpAddr::V4(ip) => {
+                let o = ip.octets();
+                o[0] == 127 || (o[0] == 172 && (16..=31).contains(&o[1]))
+            }
+            std::net::IpAddr::V6(ip) => ip.is_loopback(),
+        });
+        if allowed {
+            handle_client(stream);
+        }
     }
 }
