@@ -167,6 +167,8 @@ fn worker_loop(
 ) {
     let mut cached_handle: Option<Arc<ModelHandle>> = None;
     let mut cached_tokens: Vec<usize> = Vec::new();
+    let mut cached_k: Vec<f32> = Vec::new();
+    let mut cached_v: Vec<f32> = Vec::new();
     let mut cached_session_gen: u64 = u64::MAX;
 
     loop {
@@ -187,12 +189,14 @@ fn worker_loop(
         if cached_session_gen != handle.gen {
             cached_handle = Some(Arc::clone(&handle));
             cached_tokens.clear();
+            cached_k.clear();
+            cached_v.clear();
             cached_session_gen = handle.gen;
         }
 
         active_requests.fetch_add(1, Ordering::Relaxed);
         if let Some(ref model_ref) = cached_handle {
-            run_job(model_ref, job, &mut cached_tokens);
+            run_job(model_ref, job, &mut cached_tokens, &mut cached_k, &mut cached_v);
         }
         active_requests.fetch_sub(1, Ordering::Relaxed);
     }
@@ -210,7 +214,13 @@ const STOP_SEQUENCES: &[&str] = &[
     "<|end_of_text|>",
 ];
 
-fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<usize>) {
+fn run_job(
+    handle: &Arc<ModelHandle>,
+    mut job: ChatJob,
+    cached_tokens: &mut Vec<usize>,
+    cached_k: &mut Vec<f32>,
+    cached_v: &mut Vec<f32>,
+) {
     let augmented = axion_core::augment_messages_with_kb(&job.messages);
     let formatted = handle.tpl.format_multi_turn(&augmented);
     let prompt_ids = handle.model.tokenizer().encode(&formatted);
@@ -223,10 +233,31 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
         return;
     }
 
-    let lcp = longest_common_prefix(cached_tokens, &prompt_ids);
-    let total_prompt_tokens = prompt_ids.len();
-    let status_json = format!(r#"{{"state":"reading","tokens":{total_prompt_tokens}}}"#);
+    let raw_lcp = longest_common_prefix(cached_tokens, &prompt_ids);
+    let mut session = match &handle.model {
+        LoadedModel::Transformer(m) => ActiveSession::Transformer(m.new_session()),
+        LoadedModel::Mamba2(m) => ActiveSession::Mamba2 { session: m.new_session(), pos: 0 },
+    };
+
+    // Real O(1) KV-cache prefix reuse: skip already-prefilled prompt tokens.
+    let mut start_pos = 0usize;
+    if raw_lcp > 0 {
+        let usable = raw_lcp.min(prompt_ids.len().saturating_sub(1));
+        if let ActiveSession::Transformer(ref mut s) = session {
+            if s.swap_kv_cache(usable, cached_k, cached_v) {
+                start_pos = usable;
+            }
+        }
+    }
+
+    let new_tokens = prompt_ids.len().saturating_sub(start_pos);
+    let status_json = format!(
+        r#"{{"state":"reading","tokens":{new_tokens},"cached":{start_pos}}}"#
+    );
     if send_sse_event(&mut job.stream, "status", &status_json).is_err() {
+        if let ActiveSession::Transformer(ref mut s) = session {
+            let _ = s.swap_kv_cache(start_pos, cached_k, cached_v);
+        }
         return;
     }
 
@@ -237,16 +268,8 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
     };
     let mut rng_state = job.seed;
 
-    // Run session inside a scoped block so KV-cache reuse stays safe with zero `unsafe`.
-    // Note: `cached_tokens` tracks full prompt prefix for accurate prefill reporting.
-    let mut session = match &handle.model {
-        LoadedModel::Transformer(m) => ActiveSession::Transformer(m.new_session()),
-        LoadedModel::Mamba2(m) => ActiveSession::Mamba2 { session: m.new_session(), pos: 0 },
-    };
-    let _ = lcp;
-
     let mut last_next = 0usize;
-    for (step, &id) in prompt_ids.iter().enumerate() {
+    for (step, &id) in prompt_ids[start_pos..].iter().enumerate() {
         if session.position() >= handle.model.max_seq_len() {
             break;
         }
@@ -255,6 +278,10 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
             && step.is_multiple_of(8)
             && job.stream.write_all(b":\n\n").and_then(|()| job.stream.flush()).is_err()
         {
+            if let ActiveSession::Transformer(ref mut s) = session {
+                let _ = s.swap_kv_cache(start_pos + step, cached_k, cached_v);
+                *cached_tokens = prompt_ids[..start_pos + step].to_vec();
+            }
             return;
         }
         let Ok(logits) = session.forward(id, &handle.model) else {
@@ -264,6 +291,10 @@ fn run_job(handle: &Arc<ModelHandle>, mut job: ChatJob, cached_tokens: &mut Vec<
         last_next = sample_token(logits, sampler, &mut rng_state);
     }
 
+    // Save exact prefill KV state so the next follow-up turn skips reading this prefix.
+    if let ActiveSession::Transformer(ref s) = session {
+        s.save_kv_prefix(cached_k, cached_v);
+    }
     *cached_tokens = prompt_ids;
 
     let gen_start = Instant::now();

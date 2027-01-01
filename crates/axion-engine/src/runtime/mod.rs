@@ -740,6 +740,32 @@ impl InferenceSession<'_> {
         }
     }
 
+    /// Copies the active KV cache buffers into reusable destination `Vec`s.
+    pub fn save_kv_prefix(&self, dst_k: &mut Vec<f32>, dst_v: &mut Vec<f32>) {
+        dst_k.clone_from(&self.k_cache);
+        dst_v.clone_from(&self.v_cache);
+    }
+
+    /// Swaps KV cache buffers in `O(1)` for safe cross-turn prefix reuse (zero `unsafe`).
+    pub const fn swap_kv_cache(
+        &mut self,
+        pos: usize,
+        k_cache: &mut Vec<f32>,
+        v_cache: &mut Vec<f32>,
+    ) -> bool {
+        if pos <= self.model.max_seq_len
+            && k_cache.len() == self.k_cache.len()
+            && v_cache.len() == self.v_cache.len()
+        {
+            std::mem::swap(&mut self.k_cache, k_cache);
+            std::mem::swap(&mut self.v_cache, v_cache);
+            self.pos = pos;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn forward(&mut self, token_id: usize) -> EngineResult<&[f32]> {
         let m = self.model;
         if token_id >= m.vocab_size {
