@@ -143,6 +143,11 @@ fn handle_rpc(body: &str) -> String {
             let y = extract_i32(body, "y").unwrap_or(0);
             uia::element_at(Point { x, y }).map(|el| format_ui_el(&el))
         }
+        "takeover_status" => Ok(format!(r#"{{"takeover":{},"killed":{}}}"#, killswitch::is_takeover(), killswitch::is_killed())),
+        "takeover_reset" => {
+            killswitch::reset_takeover();
+            Ok(r#"{"takeover":false}"#.to_string())
+        }
         "overlay_highlight" => {
             let x = extract_i32(body, "x").unwrap_or(200);
             let y = extract_i32(body, "y").unwrap_or(200);
@@ -322,7 +327,7 @@ fn handle_client(mut stream: TcpStream) {
 }
 
 fn main() {
-    killswitch::spawn_hotkey_watcher();
+    killswitch::start_watcher();
     let addr = "0.0.0.0:9095";
     let Ok(listener) = TcpListener::bind(addr) else {
         eprintln!("axion-win-bridge failed to bind {addr}");
