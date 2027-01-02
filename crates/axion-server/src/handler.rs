@@ -69,6 +69,7 @@ pub fn handle_request(
         ("POST", "/api/temporal/snapshot") => handle_temporal_snapshot(state, stream, &req.body),
         ("POST", "/api/temporal/restore") => handle_temporal_restore(state, stream, &req.body),
         ("GET", "/api/win/status") => handle_win_status(stream),
+        ("POST", "/api/win/plan") => handle_win_plan(stream, &req.body),
         ("POST", "/api/win/action") => handle_win_action(stream, &req.body),
         ("POST", "/api/chat") => handle_chat(state, stream, &req.body),
         ("GET", p) if !p.starts_with("/api/") => {
@@ -1235,34 +1236,107 @@ fn maybe_inject_win_context(messages: &mut [ChatMessage]) {
     let Some(last) = messages.iter().rev().find(|m| m.role == ChatRole::User) else {
         return;
     };
-    let lower = last.content.to_ascii_lowercase();
-    let method = if lower.contains("focused element")
+    let trimmed = last.content.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    let rpc = if let Some(rest) = lower.strip_prefix("invoke ") {
+        let target = rest.trim().trim_matches('"').trim_matches('\'');
+        if target.is_empty() {
+            None
+        } else {
+            Some(format!(
+                r#"{{"method":"invoke_element","name":"{}"}}"#,
+                json_escape(target)
+            ))
+        }
+    } else if let Some(rest) = lower.strip_prefix("fill ") {
+        if let Some((target, val)) = rest.split_once(" with ") {
+            let t = target.trim().trim_matches('"').trim_matches('\'');
+            let v = trimmed[trimmed.len() - val.len()..].trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    r#"{{"method":"set_element_value","name":"{}","value":"{}"}}"#,
+                    json_escape(t),
+                    json_escape(v)
+                ))
+            }
+        } else {
+            None
+        }
+    } else if let Some(rest) = lower
+        .strip_prefix("hotkey ")
+        .or_else(|| lower.strip_prefix("shortcut "))
+    {
+        let combo = rest.trim();
+        if combo.is_empty() {
+            None
+        } else {
+            Some(format!(
+                r#"{{"method":"press_combo","combo":"{}"}}"#,
+                json_escape(combo)
+            ))
+        }
+    } else if lower == "scroll up" || lower.starts_with("scroll up ") {
+        Some(r#"{"method":"scroll","delta":240}"#.to_string())
+    } else if lower == "scroll down" || lower.starts_with("scroll down ") {
+        Some(r#"{"method":"scroll","delta":-240}"#.to_string())
+    } else if let Some(rest) = lower.strip_prefix("click ").or_else(|| lower.strip_prefix("press ")) {
+        let target = rest.trim().trim_matches('"').trim_matches('\'');
+        if target.is_empty() {
+            None
+        } else {
+            Some(format!(
+                r#"{{"method":"click_element","name_contains":"{}"}}"#,
+                json_escape(target)
+            ))
+        }
+    } else if let Some(idx) = lower.strip_prefix("type ").map(|_| 5).or_else(|| lower.strip_prefix("write ").map(|_| 6)) {
+        let text = trimmed[idx..].trim();
+        if text.is_empty() {
+            None
+        } else {
+            Some(format!(
+                r#"{{"method":"type_text","text":"{}"}}"#,
+                json_escape(text)
+            ))
+        }
+    } else if lower.contains("kill switch") || lower == "stop status" {
+        Some(r#"{"method":"kill_status"}"#.to_string())
+    } else if lower.contains("focused element")
         || lower.contains("what is focused")
         || lower.contains("what's focused")
     {
-        Some(r#"{"method":"focused_element"}"#)
-    } else if lower.contains("ui elements") || lower.contains("ui children") || lower.contains("list ui") {
-        Some(r#"{"method":"ui_children","limit":12}"#)
+        Some(r#"{"method":"focused_element"}"#.to_string())
+    } else if lower.contains("ui elements")
+        || lower.contains("ui children")
+        || lower.contains("list ui")
+        || lower.contains("screen map")
+        || lower.contains("what can i click")
+        || lower.contains("clickable")
+    {
+        Some(r#"{"method":"som_tree","limit":24,"depth":4}"#.to_string())
     } else if lower.contains("frame diff") || lower.contains("screen checksum") {
-        Some(r#"{"method":"frame_diff"}"#)
+        Some(r#"{"method":"frame_diff"}"#.to_string())
     } else if lower.contains("active window")
         || lower.contains("what window")
         || lower.contains("which window")
     {
-        Some(r#"{"method":"active_window"}"#)
+        Some(r#"{"method":"active_window"}"#.to_string())
     } else {
         None
     };
 
-    let Some(rpc) = method else {
+    let Some(rpc_body) = rpc else {
         return;
     };
-    let note = match call_win_bridge(rpc) {
+    let note = match call_win_bridge(&rpc_body) {
         Ok(json) => format!(
-            "Live Windows 11 desktop state from axion-win-bridge (native Win32/UIA COM): {json}"
+            "Live Windows 11 desktop result: {json}\nReply in 1-2 short, natural human sentences confirming what you see or did. Do NOT mention PIDs, control type IDs, JSON fields, or pixel coordinates unless explicitly asked."
         ),
         Err(err) => format!(
-            "Live Windows 11 bridge currently unreachable ({err}). Answer honestly without guessing."
+            "Windows 11 desktop control is currently offline ({err}). Say so briefly."
         ),
     };
     if let Some(sys) = messages.first_mut() {
@@ -1271,4 +1345,86 @@ fn maybe_inject_win_context(messages: &mut [ChatMessage]) {
             sys.content.push_str(&note);
         }
     }
+}
+
+fn extract_json_object_array(body: &str, key: &str) -> Vec<String> {
+    let needle = format!(r#""{key}""#);
+    let Some(pos) = body.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &body[pos + needle.len()..];
+    let Some(arr_start) = rest.find('[') else {
+        return Vec::new();
+    };
+    let bytes = rest[arr_start + 1..].as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut start_idx: Option<usize> = None;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    start_idx = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(s) = start_idx {
+                            if let Ok(slice) = std::str::from_utf8(&bytes[s..=i]) {
+                                out.push(slice.to_string());
+                            }
+                            start_idx = None;
+                        }
+                    }
+                }
+            }
+            b']' if depth == 0 => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+fn handle_win_plan(stream: &mut TcpStream, body: &str) {
+    let goal = extract_json_string(body, "goal")
+        .unwrap_or_else(|| "Windows desktop task".to_string());
+    let max_steps = extract_json_u64(body, "max_steps")
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(crate::operator::DEFAULT_MAX_STEPS);
+    let actions = extract_json_object_array(body, "actions");
+    if actions.is_empty() {
+        write_json(
+            stream,
+            "400 Bad Request",
+            r#"{"error":"missing actions array"}"#,
+        );
+        return;
+    }
+    let result = crate::operator::run_plan(
+        goal,
+        &actions,
+        max_steps,
+        call_win_bridge,
+        json_escape,
+    );
+    write_json(stream, "200 OK", &result);
 }

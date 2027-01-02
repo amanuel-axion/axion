@@ -1,5 +1,6 @@
 mod config;
 mod handler;
+mod operator;
 mod http;
 mod worker;
 
