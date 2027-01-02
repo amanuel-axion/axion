@@ -36,7 +36,7 @@ pub struct SimulationPreview {
 pub fn classify_method(method: &str) -> RiskTier {
     match method {
         "ping" | "active_window" | "frame_diff" | "focused_element" | "element_at" | "ui_children" | "simulate" => RiskTier::Tier1ReadOnly,
-        "move_click" | "type_text" => RiskTier::Tier2Reversible,
+        "move_click" | "click_element" | "type_text" => RiskTier::Tier2Reversible,
         _ => RiskTier::Tier3ApprovalRequired,
     }
 }
@@ -60,6 +60,7 @@ pub fn simulate_action(
         "focused_element" => "inspect focused semantic UI element via IUIAutomation COM".to_string(),
         "frame_diff" => "capture region and compute pixel delta (no OS mutation)".to_string(),
         "move_click" => "cubic Bezier move + left click on target window".to_string(),
+        "click_element" => "semantic UIA lookup -> cubic Bezier move + left click".to_string(),
         "type_text" => "Unicode KEYEVENTF_UNICODE keystrokes with 25-65ms cadence".to_string(),
         _ => "system-wide/unknown action blocked without explicit approval token".to_string(),
     };

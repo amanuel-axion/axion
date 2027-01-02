@@ -220,6 +220,8 @@ fn handle_chat(state: &ServerState, stream: &mut TcpStream, body: &str) {
         );
     }
 
+    maybe_inject_win_context(&mut messages);
+
     if write_sse_headers(stream).is_err() {
         return;
     }
@@ -1224,6 +1226,49 @@ fn handle_win_action(stream: &mut TcpStream, body: &str) {
         Err(err) => {
             let json = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&err));
             write_json(stream, "503 Service Unavailable", &json);
+        }
+    }
+}
+
+
+fn maybe_inject_win_context(messages: &mut [ChatMessage]) {
+    let Some(last) = messages.iter().rev().find(|m| m.role == ChatRole::User) else {
+        return;
+    };
+    let lower = last.content.to_ascii_lowercase();
+    let method = if lower.contains("focused element")
+        || lower.contains("what is focused")
+        || lower.contains("what's focused")
+    {
+        Some(r#"{"method":"focused_element"}"#)
+    } else if lower.contains("ui elements") || lower.contains("ui children") || lower.contains("list ui") {
+        Some(r#"{"method":"ui_children","limit":12}"#)
+    } else if lower.contains("frame diff") || lower.contains("screen checksum") {
+        Some(r#"{"method":"frame_diff"}"#)
+    } else if lower.contains("active window")
+        || lower.contains("what window")
+        || lower.contains("which window")
+    {
+        Some(r#"{"method":"active_window"}"#)
+    } else {
+        None
+    };
+
+    let Some(rpc) = method else {
+        return;
+    };
+    let note = match call_win_bridge(rpc) {
+        Ok(json) => format!(
+            "Live Windows 11 desktop state from axion-win-bridge (native Win32/UIA COM): {json}"
+        ),
+        Err(err) => format!(
+            "Live Windows 11 bridge currently unreachable ({err}). Answer honestly without guessing."
+        ),
+    };
+    if let Some(sys) = messages.first_mut() {
+        if sys.role == ChatRole::System {
+            sys.content.push_str("\n\n");
+            sys.content.push_str(&note);
         }
     }
 }

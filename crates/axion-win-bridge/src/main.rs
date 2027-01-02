@@ -121,6 +121,36 @@ fn handle_rpc(body: &str) -> String {
             let y = extract_i32(body, "y").unwrap_or(0);
             win32::move_and_click(Point { x, y }).map(|steps| format!(r#"{{"steps":{steps}}}"#))
         }
+        "click_element" => {
+            let needle = extract_str(body, "name_contains")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if needle.is_empty() {
+                Err("name_contains is required".to_string())
+            } else {
+                uia::active_window_children(32).and_then(|items| {
+                    let found = items.into_iter().find(|el| {
+                        el.name.to_ascii_lowercase().contains(&needle)
+                            && el.rect.right > el.rect.left
+                            && el.rect.bottom > el.rect.top
+                    });
+                    match found {
+                        Some(el) => {
+                            let cx = i32::midpoint(el.rect.left, el.rect.right);
+                            let cy = i32::midpoint(el.rect.top, el.rect.bottom);
+                            win32::move_and_click(Point { x: cx, y: cy }).map(|steps| {
+                                format!(
+                                    r#"{{"clicked":"{}","control_type":"{}","x":{cx},"y":{cy},"steps":{steps}}}"#,
+                                    json_escape(&el.name),
+                                    uia::control_type_name(el.control_type_id)
+                                )
+                            })
+                        }
+                        None => Err(format!("element matching `{needle}` not found in active window")),
+                    }
+                })
+            }
+        }
         "type_text" => {
             let text = extract_str(body, "text").unwrap_or_default();
             win32::type_unicode(&text).map(|events| format!(r#"{{"events":{events}}}"#))
