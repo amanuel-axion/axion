@@ -35,8 +35,8 @@ pub struct SimulationPreview {
 /// Classifies an RPC method into its 3-Tier Sandbox level.
 pub fn classify_method(method: &str) -> RiskTier {
     match method {
-        "ping" | "active_window" | "frame_diff" | "focused_element" | "element_at" | "ui_children" | "kill_status" | "kill_reset" | "simulate" => RiskTier::Tier1ReadOnly,
-        "move_click" | "right_click" | "double_click" | "drag" | "scroll" | "click_element" | "type_text" | "press_combo" => RiskTier::Tier2Reversible,
+        "ping" | "active_window" | "frame_diff" | "focused_element" | "element_at" | "ui_children" | "som_tree" | "kill_status" | "kill_reset" | "simulate" => RiskTier::Tier1ReadOnly,
+        "move_click" | "right_click" | "double_click" | "drag" | "scroll" | "click_element" | "invoke_element" | "set_element_value" | "type_text" | "press_combo" => RiskTier::Tier2Reversible,
         _ => RiskTier::Tier3ApprovalRequired,
     }
 }

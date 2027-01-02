@@ -65,6 +65,7 @@ pub const fn control_type_name(id: i32) -> &'static str {
 
 #[cfg(windows)]
 mod native {
+    use super::{is_meaningful_som, SomElement};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr;
@@ -359,10 +360,296 @@ mod native {
             Ok(out)
         })
     }
+
+    const UIA_INVOKE_PATTERN_ID: i32 = 10000;
+    const UIA_VALUE_PATTERN_ID: i32 = 10002;
+
+    #[link(name = "oleaut32")]
+    extern "system" {
+        fn SysAllocString(psz: *const u16) -> *mut u16;
+    }
+
+    fn walk_foreground_dfs(
+        uia: *mut c_void,
+        max_nodes: usize,
+        max_depth: usize,
+        mut visit: impl FnMut(*mut c_void, &UiElementInfo) -> bool,
+    ) -> Result<(), String> {
+        // SAFETY: `GetForegroundWindow` takes no pointers.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return Ok(());
+        }
+        let mut raw_root: *mut c_void = ptr::null_mut();
+        // SAFETY: `IUIAutomation` slot 6 is `ElementFromHandle`.
+        let hr_root = unsafe {
+            let vtbl = *(uia as *const *const *const c_void);
+            let from_hwnd: extern "system" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut *mut c_void,
+            ) -> i32 = std::mem::transmute(*vtbl.add(6));
+            from_hwnd(uia, hwnd, &mut raw_root)
+        };
+        if hr_root < 0 || raw_root.is_null() {
+            return Err(format!("ElementFromHandle failed: 0x{hr_root:08x}"));
+        }
+        let root = ComGuard(raw_root);
+
+        let mut raw_walker: *mut c_void = ptr::null_mut();
+        // SAFETY: `IUIAutomation` slot 14 is `get_ControlViewWalker`.
+        let hr_walk = unsafe {
+            let vtbl = *(uia as *const *const *const c_void);
+            let get_walker: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*vtbl.add(14));
+            get_walker(uia, &mut raw_walker)
+        };
+        if hr_walk < 0 || raw_walker.is_null() {
+            return Err(format!("get_ControlViewWalker failed: 0x{hr_walk:08x}"));
+        }
+        let walker = ComGuard(raw_walker);
+
+        fn recurse(
+            walker: *mut c_void,
+            parent: *mut c_void,
+            depth: usize,
+            max_depth: usize,
+            visited: &mut usize,
+            max_nodes: usize,
+            visit: &mut impl FnMut(*mut c_void, &UiElementInfo) -> bool,
+        ) -> bool {
+            if depth >= max_depth || *visited >= max_nodes {
+                return false;
+            }
+            let mut raw_child: *mut c_void = ptr::null_mut();
+            // SAFETY: `IUIAutomationTreeWalker` slot 4 is `GetFirstChildElement`.
+            let hr_first = unsafe {
+                let vtbl = *(walker as *const *const *const c_void);
+                let first_child: extern "system" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*vtbl.add(4));
+                first_child(walker, parent, &mut raw_child)
+            };
+            if hr_first < 0 || raw_child.is_null() {
+                return false;
+            }
+            let mut current = ComGuard(raw_child);
+            loop {
+                if *visited >= max_nodes {
+                    return true;
+                }
+                *visited += 1;
+                let info = read_element_info(current.0);
+                if visit(current.0, &info) {
+                    return true;
+                }
+                if recurse(walker, current.0, depth + 1, max_depth, visited, max_nodes, visit) {
+                    return true;
+                }
+                let mut raw_next: *mut c_void = ptr::null_mut();
+                // SAFETY: `IUIAutomationTreeWalker` slot 6 is `GetNextSiblingElement`.
+                let hr_next = unsafe {
+                    let vtbl = *(walker as *const *const *const c_void);
+                    let next_sib: extern "system" fn(
+                        *mut c_void,
+                        *mut c_void,
+                        *mut *mut c_void,
+                    ) -> i32 = std::mem::transmute(*vtbl.add(6));
+                    next_sib(walker, current.0, &mut raw_next)
+                };
+                if hr_next < 0 || raw_next.is_null() {
+                    break;
+                }
+                current = ComGuard(raw_next);
+            }
+            false
+        }
+
+        let mut visited = 0usize;
+        let _ = recurse(walker.0, root.0, 0, max_depth, &mut visited, max_nodes, &mut visit);
+        Ok(())
+    }
+
+    pub fn som_tree(max_elements: usize, max_depth: usize) -> Result<Vec<SomElement>, String> {
+        let cap = max_elements.clamp(1, 64);
+        let depth = max_depth.clamp(1, 6);
+        let mut out = Vec::new();
+        with_uia(|uia| {
+            walk_foreground_dfs(uia, 256, depth, |_ptr, info| {
+                if is_meaningful_som(info) {
+                    let mark = out.len() + 1;
+                    out.push(SomElement {
+                        mark,
+                        center_x: i32::midpoint(info.rect.left, info.rect.right),
+                        center_y: i32::midpoint(info.rect.top, info.rect.bottom),
+                        info: info.clone(),
+                    });
+                    if out.len() >= cap {
+                        return true;
+                    }
+                }
+                false
+            })
+        })?;
+        Ok(out)
+    }
+
+    pub fn invoke_element(target_name: &str) -> Result<UiElementInfo, String> {
+        let needle = target_name.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Err("empty element name".to_string());
+        }
+        let mut matched: Option<UiElementInfo> = None;
+        let mut pattern_err: Option<String> = None;
+        with_uia(|uia| {
+            walk_foreground_dfs(uia, 256, 6, |elem_ptr, info| {
+                let hay = info.name.to_ascii_lowercase();
+                if !hay.contains(&needle) {
+                    return false;
+                }
+                let mut raw_pat: *mut c_void = ptr::null_mut();
+                // SAFETY: `IUIAutomationElement` slot 16 is `GetCurrentPattern`.
+                let hr_pat = unsafe {
+                    let vtbl = *(elem_ptr as *const *const *const c_void);
+                    let get_pat: extern "system" fn(
+                        *mut c_void,
+                        i32,
+                        *mut *mut c_void,
+                    ) -> i32 = std::mem::transmute(*vtbl.add(16));
+                    get_pat(elem_ptr, UIA_INVOKE_PATTERN_ID, &mut raw_pat)
+                };
+                if hr_pat < 0 || raw_pat.is_null() {
+                    pattern_err = Some(format!(
+                        "element '{}' does not expose InvokePattern (0x{hr_pat:08x})",
+                        info.name
+                    ));
+                    return false;
+                }
+                let pat = ComGuard(raw_pat);
+                // SAFETY: `IUIAutomationInvokePattern` slot 3 is `Invoke()`.
+                let hr_inv = unsafe {
+                    let vtbl = *(pat.0 as *const *const *const c_void);
+                    let invoke: extern "system" fn(*mut c_void) -> i32 =
+                        std::mem::transmute(*vtbl.add(3));
+                    invoke(pat.0)
+                };
+                if hr_inv < 0 {
+                    pattern_err = Some(format!("Invoke failed: 0x{hr_inv:08x}"));
+                    return false;
+                }
+                matched = Some(info.clone());
+                true
+            })
+        })?;
+        matched.ok_or_else(|| {
+            pattern_err.unwrap_or_else(|| format!("no element matching '{target_name}'"))
+        })
+    }
+
+    pub fn set_element_value(target_name: &str, value: &str) -> Result<UiElementInfo, String> {
+        let needle = target_name.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Err("empty element name".to_string());
+        }
+        let mut matched: Option<UiElementInfo> = None;
+        let mut pattern_err: Option<String> = None;
+        with_uia(|uia| {
+            walk_foreground_dfs(uia, 256, 6, |elem_ptr, info| {
+                let hay = info.name.to_ascii_lowercase();
+                if !hay.contains(&needle) {
+                    return false;
+                }
+                let mut raw_pat: *mut c_void = ptr::null_mut();
+                // SAFETY: `IUIAutomationElement` slot 16 is `GetCurrentPattern`.
+                let hr_pat = unsafe {
+                    let vtbl = *(elem_ptr as *const *const *const c_void);
+                    let get_pat: extern "system" fn(
+                        *mut c_void,
+                        i32,
+                        *mut *mut c_void,
+                    ) -> i32 = std::mem::transmute(*vtbl.add(16));
+                    get_pat(elem_ptr, UIA_VALUE_PATTERN_ID, &mut raw_pat)
+                };
+                if hr_pat < 0 || raw_pat.is_null() {
+                    pattern_err = Some(format!(
+                        "element '{}' does not expose ValuePattern (0x{hr_pat:08x})",
+                        info.name
+                    ));
+                    return false;
+                }
+                let pat = ComGuard(raw_pat);
+                let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+                // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call duration; freed immediately after.
+                let bstr = unsafe { SysAllocString(wide.as_ptr()) };
+                if bstr.is_null() {
+                    pattern_err = Some("SysAllocString failed".to_string());
+                    return false;
+                }
+                // SAFETY: `IUIAutomationValuePattern` slot 3 is `SetValue(BSTR)`.
+                let hr_set = unsafe {
+                    let vtbl = *(pat.0 as *const *const *const c_void);
+                    let set_val: extern "system" fn(*mut c_void, *mut u16) -> i32 =
+                        std::mem::transmute(*vtbl.add(3));
+                    set_val(pat.0, bstr)
+                };
+                // SAFETY: `bstr` was allocated by `SysAllocString`.
+                unsafe { SysFreeString(bstr) };
+                if hr_set < 0 {
+                    pattern_err = Some(format!("SetValue failed: 0x{hr_set:08x}"));
+                    return false;
+                }
+                matched = Some(info.clone());
+                true
+            })
+        })?;
+        matched.ok_or_else(|| {
+            pattern_err.unwrap_or_else(|| format!("no element matching '{target_name}'"))
+        })
+    }
+}
+
+
+#[derive(Clone, Debug)]
+pub struct SomElement {
+    pub mark: usize,
+    pub info: UiElementInfo,
+    pub center_x: i32,
+    pub center_y: i32,
+}
+
+#[must_use]
+pub const fn is_interactive_control_type(id: i32) -> bool {
+    matches!(
+        id,
+        50000 // Button
+            | 50002 // CheckBox
+            | 50003 // ComboBox
+            | 50004 // Edit
+            | 50005 // Hyperlink
+            | 50007 // ListItem
+            | 50011 // MenuItem
+            | 50013 // RadioButton
+            | 50015 // Slider
+            | 50019 // TabItem
+            | 50024 // TreeItem
+            | 50030 // Document
+            | 50031 // SplitButton
+    )
+}
+
+#[must_use]
+pub fn is_meaningful_som(info: &UiElementInfo) -> bool {
+    let valid_rect = info.rect.right > info.rect.left && info.rect.bottom > info.rect.top;
+    if !valid_rect {
+        return false;
+    }
+    is_interactive_control_type(info.control_type_id) || !info.name.trim().is_empty()
 }
 
 #[cfg(windows)]
-pub use native::{active_window_children, element_at, focused_element};
+pub use native::{active_window_children, element_at, focused_element, invoke_element, set_element_value, som_tree};
 
 #[cfg(not(windows))]
 pub fn focused_element() -> Result<UiElementInfo, String> {
@@ -379,6 +666,22 @@ pub fn active_window_children(_limit: usize) -> Result<Vec<UiElementInfo>, Strin
     Err("UIAutomation requires Windows (x86_64-pc-windows-gnu/msvc)".to_string())
 }
 
+
+#[cfg(not(windows))]
+pub fn som_tree(_max_elements: usize, _max_depth: usize) -> Result<Vec<SomElement>, String> {
+    Err("UIAutomation requires Windows (x86_64-pc-windows-gnu/msvc)".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn invoke_element(_target_name: &str) -> Result<UiElementInfo, String> {
+    Err("UIAutomation requires Windows (x86_64-pc-windows-gnu/msvc)".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn set_element_value(_target_name: &str, _value: &str) -> Result<UiElementInfo, String> {
+    Err("UIAutomation requires Windows (x86_64-pc-windows-gnu/msvc)".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +692,24 @@ mod tests {
         assert_eq!(control_type_name(50004), "Edit");
         assert_eq!(control_type_name(50030), "Document");
         assert_eq!(control_type_name(99999), "Unknown");
+    }
+
+    #[test]
+    fn filters_som_meaningful_elements() {
+        let empty_pane = UiElementInfo {
+            name: String::new(),
+            control_type_id: 50033,
+            pid: 1,
+            rect: UiRect { left: 0, top: 0, right: 100, bottom: 100 },
+        };
+        assert!(!is_meaningful_som(&empty_pane));
+
+        let button = UiElementInfo {
+            name: "Submit".to_string(),
+            control_type_id: 50000,
+            pid: 1,
+            rect: UiRect { left: 10, top: 10, right: 80, bottom: 40 },
+        };
+        assert!(is_meaningful_som(&button));
     }
 }

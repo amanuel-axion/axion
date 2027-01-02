@@ -141,6 +141,55 @@ fn handle_rpc(body: &str) -> String {
             let y = extract_i32(body, "y").unwrap_or(0);
             uia::element_at(Point { x, y }).map(|el| format_ui_el(&el))
         }
+        "som_tree" => {
+            let max_el = extract_i32(body, "limit").unwrap_or(24).clamp(1, 64) as usize;
+            let max_depth = extract_i32(body, "depth").unwrap_or(4).clamp(1, 6) as usize;
+            uia::som_tree(max_el, max_depth).map(|items| {
+                let json_items: Vec<String> = items
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            r#"{{"mark":{},"name":"{}","type":"{}","x":{},"y":{},"rect":[{},{},{},{}]}}"#,
+                            s.mark,
+                            json_escape(&s.info.name),
+                            uia::control_type_name(s.info.control_type_id),
+                            s.center_x,
+                            s.center_y,
+                            s.info.rect.left,
+                            s.info.rect.top,
+                            s.info.rect.right,
+                            s.info.rect.bottom,
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"{{"count":{},"marks":[{}]}}"#,
+                    items.len(),
+                    json_items.join(",")
+                )
+            })
+        }
+        "invoke_element" => {
+            let target = extract_str(body, "name").unwrap_or_default();
+            uia::invoke_element(&target).map(|el| {
+                format!(
+                    r#"{{"invoked":"{}","type":"{}"}}"#,
+                    json_escape(&el.name),
+                    uia::control_type_name(el.control_type_id),
+                )
+            })
+        }
+        "set_element_value" => {
+            let target = extract_str(body, "name").unwrap_or_default();
+            let value = extract_str(body, "value").unwrap_or_default();
+            uia::set_element_value(&target, &value).map(|el| {
+                format!(
+                    r#"{{"filled":"{}","type":"{}"}}"#,
+                    json_escape(&el.name),
+                    uia::control_type_name(el.control_type_id),
+                )
+            })
+        }
         "ui_children" => {
             let limit = extract_i32(body, "limit").unwrap_or(16).clamp(1, 32) as usize;
             uia::active_window_children(limit).map(|items| {
