@@ -58,6 +58,21 @@ fn extract_i32(body: &str, key: &str) -> Option<i32> {
     digits.parse::<i32>().ok()
 }
 
+
+fn format_ui_el(el: &uia::UiElementInfo) -> String {
+    format!(
+        r#"{{"name":"{}","control_type":"{}","control_type_id":{},"pid":{},"rect":{{"left":{},"top":{},"right":{},"bottom":{}}}}}"#,
+        json_escape(&el.name),
+        uia::control_type_name(el.control_type_id),
+        el.control_type_id,
+        el.pid,
+        el.rect.left,
+        el.rect.top,
+        el.rect.right,
+        el.rect.bottom
+    )
+}
+
 fn handle_rpc(body: &str) -> String {
     let started = Instant::now();
     let method = extract_str(body, "method").unwrap_or_else(|| "ping".to_string());
@@ -88,19 +103,19 @@ fn handle_rpc(body: &str) -> String {
             sim.requires_approval
         )),
         "frame_diff" => win32::capture_checksum(128, 128).map(|h| format!(r#"{{"checksum":{h}}}"#)),
-        "focused_element" => uia::focused_element().map(|el| {
-            format!(
-                r#"{{"name":"{}","control_type":"{}","control_type_id":{},"pid":{},"rect":{{"left":{},"top":{},"right":{},"bottom":{}}}}}"#,
-                json_escape(&el.name),
-                uia::control_type_name(el.control_type_id),
-                el.control_type_id,
-                el.pid,
-                el.rect.left,
-                el.rect.top,
-                el.rect.right,
-                el.rect.bottom
-            )
-        }),
+        "focused_element" => uia::focused_element().map(|el| format_ui_el(&el)),
+        "element_at" => {
+            let x = extract_i32(body, "x").unwrap_or(0);
+            let y = extract_i32(body, "y").unwrap_or(0);
+            uia::element_at(Point { x, y }).map(|el| format_ui_el(&el))
+        }
+        "ui_children" => {
+            let limit = extract_i32(body, "limit").unwrap_or(16).clamp(1, 32) as usize;
+            uia::active_window_children(limit).map(|items| {
+                let list: Vec<String> = items.iter().map(format_ui_el).collect();
+                format!("[{}]", list.join(","))
+            })
+        }
         "move_click" => {
             let x = extract_i32(body, "x").unwrap_or(0);
             let y = extract_i32(body, "y").unwrap_or(0);
