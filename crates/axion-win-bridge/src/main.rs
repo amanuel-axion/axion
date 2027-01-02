@@ -4,6 +4,7 @@ mod killswitch;
 mod physics;
 mod sandbox;
 mod audio;
+mod launcher;
 mod overlay;
 mod uia;
 mod win32;
@@ -328,6 +329,7 @@ fn handle_client(mut stream: TcpStream) {
 
 fn main() {
     killswitch::start_watcher();
+    launcher::start_launcher();
     let addr = "0.0.0.0:9095";
     let Ok(listener) = TcpListener::bind(addr) else {
         eprintln!("axion-win-bridge failed to bind {addr}");
