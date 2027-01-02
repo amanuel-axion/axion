@@ -3,6 +3,7 @@
 mod killswitch;
 mod physics;
 mod sandbox;
+mod audio;
 mod uia;
 mod win32;
 
@@ -140,6 +141,22 @@ fn handle_rpc(body: &str) -> String {
             let x = extract_i32(body, "x").unwrap_or(0);
             let y = extract_i32(body, "y").unwrap_or(0);
             uia::element_at(Point { x, y }).map(|el| format_ui_el(&el))
+        }
+        "audio_probe" => {
+            let devs = audio::probe_devices();
+            Ok(format!(
+                r#"{{"input_devices":{},"output_devices":{}}}"#,
+                devs.input_devices, devs.output_devices
+            ))
+        }
+        "audio_capture" => {
+            let ms = extract_i32(body, "duration_ms").unwrap_or(250).clamp(50, 2000) as u32;
+            audio::capture_stats(ms).map(|st| {
+                format!(
+                    r#"{{"sample_rate":{},"samples":{},"rms_dbfs":{:.2},"peak":{:.4},"zcr":{:.4}}}"#,
+                    st.sample_rate, st.samples, st.rms_dbfs, st.peak, st.zcr
+                )
+            })
         }
         "som_tree" => {
             let max_el = extract_i32(body, "limit").unwrap_or(24).clamp(1, 64) as usize;
