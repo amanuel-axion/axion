@@ -154,3 +154,5 @@ mod tests {
         assert!(qwen.ends_with("<|im_start|>assistant\n"));
     }
 }
+
+pub mod voice;
