@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Monitor, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { fetchModels, fetchStatus, streamChat, switchModel } from "./api";
 import type { ApiMessage } from "./api";
 import { Composer, type AttachedFile } from "./components/Composer";
 import { MessageItem } from "./components/MessageItem";
 import { ModelAvatar } from "./components/ModelAvatar";
 import { Sidebar } from "./components/Sidebar";
+import { WinOperatorPanel } from "./components/WinOperatorPanel";
 import type { ChatMessage, ChatSession, LocalModel, ServerStatus } from "./types";
 
 const STORAGE_KEY = "axion_chat_sessions_v1";
@@ -53,6 +54,7 @@ function loadTheme(): "dark" | "light" {
 }
 
 export function App() {
+  const [operatorOpen, setOperatorOpen] = useState(false);
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [models, setModels] = useState<LocalModel[]>([]);
   const [switching, setSwitching] = useState<string | null>(null);
@@ -469,6 +471,16 @@ export function App() {
           onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((f) => f.id !== id))}
         />
       </main>
+      <button
+        type="button"
+        onClick={() => setOperatorOpen(true)}
+        className="fixed right-4 top-3 z-30 flex items-center gap-1.5 rounded-lg border border-zinc-700/70 bg-zinc-900/90 px-2.5 py-1.5 text-xs font-medium text-zinc-100 shadow hover:bg-zinc-800"
+        title="Open Sky-Dive Pro Operator"
+      >
+        <Monitor className="h-3.5 w-3.5 text-emerald-400" />
+        Operator
+      </button>
+      <WinOperatorPanel open={operatorOpen} onClose={() => setOperatorOpen(false)} />
     </div>
   );
 }
