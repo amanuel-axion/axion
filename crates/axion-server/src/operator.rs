@@ -1,5 +1,6 @@
-//! Pure-Rust multi-step Windows operator loop (Sky-Dive Pro Step 3).
-//! Zero external crates, zero subprocess wrappers, checks hardware kill-switch before every step.
+//! Pure-Rust multi-step Windows Skydive operator loop (Step 3).
+//! Zero external crates, zero subprocess wrappers.
+//! Checks kill-switch + user-wins mouse takeover before every step and updates the glass pill live.
 
 use std::time::Instant;
 
@@ -21,6 +22,7 @@ pub struct OperatorState {
     pub steps: Vec<StepRecord>,
     pub backtracks: usize,
     pub halted_by_kill_switch: bool,
+    pub halted_by_takeover: bool,
 }
 
 impl OperatorState {
@@ -32,6 +34,7 @@ impl OperatorState {
             steps: Vec::new(),
             backtracks: 0,
             halted_by_kill_switch: false,
+            halted_by_takeover: false,
         }
     }
 
@@ -48,7 +51,9 @@ impl OperatorState {
 
     #[must_use]
     pub fn can_continue(&self) -> bool {
-        !self.halted_by_kill_switch && self.steps.len() < self.max_steps
+        !self.halted_by_kill_switch
+            && !self.halted_by_takeover
+            && self.steps.len() < self.max_steps
     }
 
     #[must_use]
@@ -57,7 +62,12 @@ impl OperatorState {
         let ok_count = self.steps.iter().filter(|s| s.ok).count();
         if self.halted_by_kill_switch {
             return format!(
-                "Stopped immediately by the Ctrl+Alt+Backspace kill-switch after {total} step(s) ({ok_count} succeeded)."
+                "Stopped immediately after {total} step(s) ({ok_count} succeeded)."
+            );
+        }
+        if self.halted_by_takeover {
+            return format!(
+                "Paused — you took control after {total} step(s) ({ok_count} succeeded)."
             );
         }
         format!(
@@ -82,21 +92,47 @@ impl OperatorState {
                 )
             })
             .collect();
+        let halted = self.halted_by_kill_switch || self.halted_by_takeover;
         format!(
-            r#"{{"goal":"{}","max_steps":{},"completed":{},"backtracks":{},"halted":{},"summary":"{}","steps":[{}]}}"#,
+            r#"{{"goal":"{}","max_steps":{},"completed":{},"backtracks":{},"halted":{},"takeover":{},"summary":"{}","steps":[{}]}}"#,
             escape(&self.goal),
             self.max_steps,
             self.steps.len(),
             self.backtracks,
-            self.halted_by_kill_switch,
+            halted,
+            self.halted_by_takeover,
             escape(&self.plain_summary()),
             steps_json.join(","),
         )
     }
 }
 
-/// Runs a sequence of JSON RPC payloads against `call_bridge`, checking the hardware
-/// kill-switch before every step and retrying once on transient failure.
+#[must_use]
+pub fn human_caption(raw_action: &str) -> String {
+    if raw_action.contains(r#""ping""#) {
+        "Checking desktop…".to_string()
+    } else if raw_action.contains(r#""active_window""#) {
+        "Reading active window…".to_string()
+    } else if raw_action.contains(r#""som_tree""#) || raw_action.contains(r#""ui_children""#) {
+        "Mapping controls…".to_string()
+    } else if raw_action.contains(r#""invoke_element""#) {
+        "Clicking control…".to_string()
+    } else if raw_action.contains(r#""set_element_value""#) {
+        "Filling field…".to_string()
+    } else if raw_action.contains(r#""type_text""#) {
+        "Typing…".to_string()
+    } else if raw_action.contains(r#""press_combo""#) {
+        "Pressing shortcut…".to_string()
+    } else if raw_action.contains(r#""scroll""#) {
+        "Scrolling…".to_string()
+    } else {
+        "Working…".to_string()
+    }
+}
+
+/// Runs a sequence of JSON RPC payloads against `call_bridge`, checking both the
+/// hardware kill-switch and user-wins mouse takeover before every step, updating the
+/// frosted bottom-center glass pill live, and retrying once on transient failure.
 pub fn run_plan<F>(
     goal: String,
     actions: &[String],
@@ -113,13 +149,25 @@ where
         if !state.can_continue() {
             break;
         }
-        // Check hardware kill-switch before every action (0ms native check).
-        if let Ok(ks) = call_bridge(r#"{"method":"kill_status"}"#) {
-            if ks.contains(r#""killed":true"#) {
+        // Check kill-switch + user-wins mouse takeover before every action (0ms native check).
+        if let Ok(ts) = call_bridge(r#"{"method":"takeover_status"}"#) {
+            if ts.contains(r#""killed":true"#) {
                 state.halted_by_kill_switch = true;
                 break;
             }
+            if ts.contains(r#""takeover":true"#) {
+                state.halted_by_takeover = true;
+                break;
+            }
         }
+
+        // Update the floating Skydive glass pill live.
+        let cap = human_caption(raw_action);
+        let cap_rpc = format!(
+            r#"{{"method":"overlay_caption","text":"{}","duration_ms":2500}}"#,
+            escape(&cap)
+        );
+        let _ = call_bridge(&cap_rpc);
 
         let t0 = Instant::now();
         let first = call_bridge(raw_action);
@@ -133,7 +181,6 @@ where
                 );
             }
             first_res => {
-                // Single backtrack/retry on transient failure.
                 state.backtracks += 1;
                 let t1 = Instant::now();
                 match call_bridge(raw_action) {
@@ -157,6 +204,23 @@ where
         }
     }
 
+    let final_cap = if state.halted_by_takeover {
+        "Paused — you have control".to_string()
+    } else if state.halted_by_kill_switch {
+        "Stopped".to_string()
+    } else {
+        format!(
+            "Done — {}/{} steps",
+            state.steps.iter().filter(|s| s.ok).count(),
+            state.steps.len()
+        )
+    };
+    let final_rpc = format!(
+        r#"{{"method":"overlay_caption","text":"{}","duration_ms":2200}}"#,
+        escape(&final_cap)
+    );
+    let _ = call_bridge(&final_rpc);
+
     state.to_json(escape)
 }
 
@@ -176,18 +240,53 @@ mod tests {
             &actions,
             DEFAULT_MAX_STEPS,
             |req| {
-                if req.contains("kill_status") {
+                if req.contains("takeover_status") {
                     checks += 1;
                     if checks == 2 {
-                        return Ok(r#"{"ok":true,"result":{"killed":true}}"#.to_string());
+                        return Ok(
+                            r#"{"ok":true,"result":{"takeover":false,"killed":true}}"#.to_string(),
+                        );
                     }
-                    return Ok(r#"{"ok":true,"result":{"killed":false}}"#.to_string());
+                    return Ok(
+                        r#"{"ok":true,"result":{"takeover":false,"killed":false}}"#.to_string(),
+                    );
                 }
                 Ok(r#"{"ok":true}"#.to_string())
             },
             |s| s.to_string(),
         );
         assert!(json.contains(r#""halted":true"#));
+        assert!(json.contains(r#""completed":1"#));
+    }
+
+    #[test]
+    fn pauses_immediately_when_user_takes_over_mouse() {
+        let actions = vec![
+            r#"{"method":"active_window"}"#.to_string(),
+            r#"{"method":"som_tree"}"#.to_string(),
+        ];
+        let mut checks = 0usize;
+        let json = run_plan(
+            "takeover".to_string(),
+            &actions,
+            DEFAULT_MAX_STEPS,
+            |req| {
+                if req.contains("takeover_status") {
+                    checks += 1;
+                    if checks == 2 {
+                        return Ok(
+                            r#"{"ok":true,"result":{"takeover":true,"killed":false}}"#.to_string(),
+                        );
+                    }
+                    return Ok(
+                        r#"{"ok":true,"result":{"takeover":false,"killed":false}}"#.to_string(),
+                    );
+                }
+                Ok(r#"{"ok":true}"#.to_string())
+            },
+            |s| s.to_string(),
+        );
+        assert!(json.contains(r#""takeover":true"#));
         assert!(json.contains(r#""completed":1"#));
     }
 
@@ -200,8 +299,13 @@ mod tests {
             &actions,
             50,
             |req| {
-                if req.contains("kill_status") {
-                    return Ok(r#"{"ok":true,"result":{"killed":false}}"#.to_string());
+                if req.contains("takeover_status") {
+                    return Ok(
+                        r#"{"ok":true,"result":{"takeover":false,"killed":false}}"#.to_string(),
+                    );
+                }
+                if req.contains("overlay_caption") {
+                    return Ok(r#"{"ok":true}"#.to_string());
                 }
                 calls += 1;
                 if calls == 1 {
