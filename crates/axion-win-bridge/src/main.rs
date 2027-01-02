@@ -4,6 +4,7 @@ mod killswitch;
 mod physics;
 mod sandbox;
 mod audio;
+mod overlay;
 mod uia;
 mod win32;
 
@@ -141,6 +142,26 @@ fn handle_rpc(body: &str) -> String {
             let x = extract_i32(body, "x").unwrap_or(0);
             let y = extract_i32(body, "y").unwrap_or(0);
             uia::element_at(Point { x, y }).map(|el| format_ui_el(&el))
+        }
+        "overlay_highlight" => {
+            let x = extract_i32(body, "x").unwrap_or(200);
+            let y = extract_i32(body, "y").unwrap_or(200);
+            let w = extract_i32(body, "w").unwrap_or(240);
+            let h = extract_i32(body, "h").unwrap_or(80);
+            let ms = extract_i32(body, "duration_ms").unwrap_or(2500).max(0) as u64;
+            let label = extract_str(body, "label").unwrap_or_default();
+            overlay::highlight(x, y, w, h, label, ms);
+            Ok(r#"{"shown":true}"#.to_string())
+        }
+        "overlay_caption" => {
+            let ms = extract_i32(body, "duration_ms").unwrap_or(3000).max(0) as u64;
+            let text = extract_str(body, "text").unwrap_or_default();
+            overlay::caption(text, ms);
+            Ok(r#"{"shown":true}"#.to_string())
+        }
+        "overlay_clear" => {
+            overlay::clear();
+            Ok(r#"{"cleared":true}"#.to_string())
         }
         "audio_probe" => {
             let devs = audio::probe_devices();
