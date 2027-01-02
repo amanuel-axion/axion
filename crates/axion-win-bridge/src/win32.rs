@@ -1,4 +1,4 @@
-//! Direct Win32 FFI bindings (`user32.dll`, `gdi32.dll`) — zero shell, zero external crates.
+//! Direct Win32 FFI motor cortex (`user32.dll`, `gdi32.dll`) — zero shell, zero external crates.
 
 #[cfg(windows)]
 use crate::physics::{cubic_bezier_path, keystroke_delay_ms};
@@ -12,24 +12,85 @@ pub struct WindowSnapshot {
     pub height: i32,
 }
 
+/// Parses a human shortcut string like `"ctrl+t"` or `"enter"` into `(modifier_vks, key_vk)`.
+pub fn parse_key_combo(combo: &str) -> Result<(Vec<u16>, u16), String> {
+    const VK_CONTROL: u16 = 0x11;
+    const VK_MENU: u16 = 0x12; // Alt
+    const VK_SHIFT: u16 = 0x10;
+    const VK_LWIN: u16 = 0x5B;
+
+    let mut mods = Vec::new();
+    let mut main_vk: Option<u16> = None;
+
+    for raw in combo.split('+') {
+        let tok = raw.trim().to_ascii_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.as_str() {
+            "ctrl" | "control" => mods.push(VK_CONTROL),
+            "alt" => mods.push(VK_MENU),
+            "shift" => mods.push(VK_SHIFT),
+            "win" | "meta" | "super" => mods.push(VK_LWIN),
+            "enter" | "return" => main_vk = Some(0x0D),
+            "esc" | "escape" => main_vk = Some(0x1B),
+            "tab" => main_vk = Some(0x09),
+            "backspace" | "bksp" => main_vk = Some(0x08),
+            "delete" | "del" => main_vk = Some(0x2E),
+            "space" => main_vk = Some(0x20),
+            "up" => main_vk = Some(0x26),
+            "down" => main_vk = Some(0x28),
+            "left" => main_vk = Some(0x25),
+            "right" => main_vk = Some(0x27),
+            "home" => main_vk = Some(0x24),
+            "end" => main_vk = Some(0x23),
+            "pgup" => main_vk = Some(0x21),
+            "pgdn" => main_vk = Some(0x22),
+            "f5" => main_vk = Some(0x74),
+            s if s.len() == 1 => {
+                let ch = s.as_bytes()[0];
+                if ch.is_ascii_lowercase() {
+                    main_vk = Some(u16::from(ch.to_ascii_uppercase()));
+                } else if ch.is_ascii_digit() {
+                    main_vk = Some(u16::from(ch));
+                } else {
+                    return Err(format!("unsupported key token: `{s}`"));
+                }
+            }
+            other => return Err(format!("unsupported key token: `{other}`")),
+        }
+    }
+
+    main_vk
+        .map(|vk| (mods, vk))
+        .ok_or_else(|| format!("no primary key found in combo `{combo}`"))
+}
+
 #[cfg(windows)]
 mod native {
     use std::ffi::c_void;
     use std::thread;
     use std::time::Duration;
 
-    use super::{cubic_bezier_path, keystroke_delay_ms, Point, WindowSnapshot};
+    use super::{cubic_bezier_path, keystroke_delay_ms, parse_key_combo, Point, WindowSnapshot};
+    use crate::killswitch;
 
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
     const MOUSEEVENTF_MOVE: u32 = 0x0001;
     const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
     const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
     const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     const KEYEVENTF_UNICODE: u32 = 0x0004;
-    const SM_CXSCREEN: i32 = 0;
-    const SM_CYSCREEN: i32 = 1;
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
     const SRCCOPY: u32 = 0x00CC_0020;
     const DIB_RGB_COLORS: u32 = 0;
 
@@ -136,6 +197,76 @@ mod native {
         fn DeleteDC(hdc: *mut c_void) -> i32;
     }
 
+    fn send_mouse(dx: i32, dy: i32, data: u32, flags: u32) -> u32 {
+        let inp = Input {
+            input_type: INPUT_MOUSE,
+            data: InputUnion {
+                mi: MouseInput {
+                    dx,
+                    dy,
+                    mouse_data: data,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        // SAFETY: `inp` is a properly initialized `Input` struct matching `size_of::<Input>()`.
+        unsafe { SendInput(1, &inp, std::mem::size_of::<Input>() as i32) }
+    }
+
+    fn send_vk(vk: u16, key_up: bool) -> u32 {
+        let inp = Input {
+            input_type: INPUT_KEYBOARD,
+            data: InputUnion {
+                ki: KeybdInput {
+                    w_vk: vk,
+                    w_scan: 0,
+                    dw_flags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        // SAFETY: `inp` is a properly initialized keyboard `Input` struct.
+        unsafe { SendInput(1, &inp, std::mem::size_of::<Input>() as i32) }
+    }
+
+    fn move_bezier_to(target: Point) -> Result<usize, String> {
+        let mut cur = Point { x: 0, y: 0 };
+        // SAFETY: `cur` is a valid writable stack `Point`.
+        unsafe {
+            GetCursorPos(&mut cur);
+        }
+        // SAFETY: `GetSystemMetrics` has no pointer parameters.
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        // SAFETY: `GetSystemMetrics` has no pointer parameters.
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        // SAFETY: `GetSystemMetrics` has no pointer parameters.
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
+        // SAFETY: `GetSystemMetrics` has no pointer parameters.
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
+
+        let path = cubic_bezier_path(cur, target, 18);
+        for pt in &path {
+            if killswitch::is_killed() {
+                return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+            }
+            let abs_x =
+                ((i64::from(pt.x - vx) * 65_535) / i64::from(vw)).clamp(0, 65_535) as i32;
+            let abs_y =
+                ((i64::from(pt.y - vy) * 65_535) / i64::from(vh)).clamp(0, 65_535) as i32;
+            send_mouse(
+                abs_x,
+                abs_y,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(path.len())
+    }
+
     pub fn active_window() -> WindowSnapshot {
         // SAFETY: `GetForegroundWindow` takes no pointers and returns a handle or null.
         let hwnd = unsafe { GetForegroundWindow() };
@@ -175,80 +306,77 @@ mod native {
     }
 
     pub fn move_and_click(target: Point) -> Result<usize, String> {
-        let mut cur = Point { x: 0, y: 0 };
-        // SAFETY: `cur` is a valid writable stack `Point`.
-        unsafe {
-            GetCursorPos(&mut cur);
-        }
-        // SAFETY: `GetSystemMetrics` has no pointer parameters.
-        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
-        // SAFETY: `GetSystemMetrics` has no pointer parameters.
-        let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+        click_ex(target, false, false)
+    }
 
-        let path = cubic_bezier_path(cur, target, 18);
-        for pt in &path {
-            let abs_x = ((i64::from(pt.x) * 65_535) / i64::from(sw)).clamp(0, 65_535) as i32;
-            let abs_y = ((i64::from(pt.y) * 65_535) / i64::from(sh)).clamp(0, 65_535) as i32;
-            let inp = Input {
-                input_type: INPUT_MOUSE,
-                data: InputUnion {
-                    mi: MouseInput {
-                        dx: abs_x,
-                        dy: abs_y,
-                        mouse_data: 0,
-                        dw_flags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            };
-            // SAFETY: `inp` is a properly initialized `Input` struct matching `size_of::<Input>()`.
-            unsafe {
-                SendInput(1, &inp, std::mem::size_of::<Input>() as i32);
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-
-        let clicks = [
-            Input {
-                input_type: INPUT_MOUSE,
-                data: InputUnion {
-                    mi: MouseInput {
-                        dx: 0,
-                        dy: 0,
-                        mouse_data: 0,
-                        dw_flags: MOUSEEVENTF_LEFTDOWN,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-            Input {
-                input_type: INPUT_MOUSE,
-                data: InputUnion {
-                    mi: MouseInput {
-                        dx: 0,
-                        dy: 0,
-                        mouse_data: 0,
-                        dw_flags: MOUSEEVENTF_LEFTUP,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-        ];
-        // SAFETY: `clicks` contains 2 initialized `Input` structs with matching element size.
-        let sent = unsafe { SendInput(2, clicks.as_ptr(), std::mem::size_of::<Input>() as i32) };
-        if sent == 2 {
-            Ok(path.len())
+    pub fn click_ex(target: Point, right: bool, double: bool) -> Result<usize, String> {
+        let steps = move_bezier_to(target)?;
+        let (down, up) = if right {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
         } else {
-            Err(format!("SendInput click sent {sent}/2 events"))
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
+        let count = if double { 2 } else { 1 };
+        for i in 0..count {
+            if killswitch::is_killed() {
+                return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+            }
+            send_mouse(0, 0, 0, down);
+            send_mouse(0, 0, 0, up);
+            if i + 1 < count {
+                thread::sleep(Duration::from_millis(60));
+            }
         }
+        Ok(steps)
+    }
+
+    pub fn drag_between(from: Point, to: Point) -> Result<usize, String> {
+        let _ = move_bezier_to(from)?;
+        if killswitch::is_killed() {
+            return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+        }
+        send_mouse(0, 0, 0, MOUSEEVENTF_LEFTDOWN);
+        thread::sleep(Duration::from_millis(30));
+        let steps = move_bezier_to(to);
+        send_mouse(0, 0, 0, MOUSEEVENTF_LEFTUP);
+        steps
+    }
+
+    pub fn scroll_wheel(delta: i32) -> Result<i32, String> {
+        if killswitch::is_killed() {
+            return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+        }
+        let sent = send_mouse(0, 0, delta as u32, MOUSEEVENTF_WHEEL);
+        if sent == 1 {
+            Ok(delta)
+        } else {
+            Err("SendInput wheel event failed".to_string())
+        }
+    }
+
+    pub fn press_combo(combo: &str) -> Result<String, String> {
+        if killswitch::is_killed() {
+            return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+        }
+        let (mods, main_vk) = parse_key_combo(combo)?;
+        for &m in &mods {
+            send_vk(m, false);
+        }
+        send_vk(main_vk, false);
+        thread::sleep(Duration::from_millis(18));
+        send_vk(main_vk, true);
+        for &m in mods.iter().rev() {
+            send_vk(m, true);
+        }
+        Ok(combo.to_string())
     }
 
     pub fn type_unicode(text: &str) -> Result<usize, String> {
         let mut count = 0usize;
         for (i, ch) in text.chars().enumerate() {
+            if killswitch::is_killed() {
+                return Err("aborted by kill-switch (Ctrl+Alt+Backspace)".to_string());
+            }
             let mut units = [0u16; 2];
             for &mut unit in ch.encode_utf16(&mut units) {
                 let pair = [
@@ -302,7 +430,7 @@ mod native {
         let mem_dc = unsafe { CreateCompatibleDC(screen) };
         let bmp = unsafe { CreateCompatibleBitmap(screen, width, height) };
         if mem_dc.is_null() || bmp.is_null() {
-            // SAFETY: Handles are checked or safely ignored by Win32 delete functions.
+            // SAFETY: Handles are checked before release/delete.
             unsafe {
                 if !bmp.is_null() {
                     DeleteObject(bmp);
@@ -359,7 +487,10 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{active_window, capture_checksum, move_and_click, type_unicode};
+pub use native::{
+    active_window, capture_checksum, click_ex, drag_between, move_and_click, press_combo,
+    scroll_wheel, type_unicode,
+};
 
 #[cfg(not(windows))]
 pub const fn active_window() -> WindowSnapshot {
@@ -369,18 +500,45 @@ pub const fn active_window() -> WindowSnapshot {
         height: 0,
     }
 }
-
 #[cfg(not(windows))]
 pub fn move_and_click(_target: Point) -> Result<usize, String> {
-    Err("axion-win-bridge mouse control requires Windows (x86_64-pc-windows-msvc)".to_string())
+    Err("requires Windows".to_string())
 }
-
+#[cfg(not(windows))]
+pub fn click_ex(_target: Point, _right: bool, _double: bool) -> Result<usize, String> {
+    Err("requires Windows".to_string())
+}
+#[cfg(not(windows))]
+pub fn drag_between(_from: Point, _to: Point) -> Result<usize, String> {
+    Err("requires Windows".to_string())
+}
+#[cfg(not(windows))]
+pub fn scroll_wheel(_delta: i32) -> Result<i32, String> {
+    Err("requires Windows".to_string())
+}
+#[cfg(not(windows))]
+pub fn press_combo(_combo: &str) -> Result<String, String> {
+    Err("requires Windows".to_string())
+}
 #[cfg(not(windows))]
 pub fn type_unicode(_text: &str) -> Result<usize, String> {
-    Err("axion-win-bridge keyboard control requires Windows (x86_64-pc-windows-msvc)".to_string())
+    Err("requires Windows".to_string())
 }
-
 #[cfg(not(windows))]
 pub fn capture_checksum(_w: i32, _h: i32) -> Result<u64, String> {
-    Err("axion-win-bridge GDI BitBlt capture requires Windows (x86_64-pc-windows-msvc)".to_string())
+    Err("requires Windows".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_key_combos() {
+        let (mods, vk) = parse_key_combo("ctrl+shift+t").unwrap_or_default();
+        assert_eq!(mods.len(), 2);
+        assert_eq!(vk, u16::from(b'T'));
+        assert!(parse_key_combo("enter").is_ok());
+        assert!(parse_key_combo("alt+tab").is_ok());
+    }
 }

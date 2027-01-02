@@ -1,5 +1,6 @@
 //! Sovereign native Windows 11 OS-control daemon listening on `127.0.0.1:9095`.
 
+mod killswitch;
 mod physics;
 mod sandbox;
 mod uia;
@@ -90,6 +91,37 @@ fn handle_rpc(body: &str) -> String {
 
     let result = match method.as_str() {
         "ping" => Ok(r#""pong""#.to_string()),
+        "kill_status" => Ok(format!(r#"{{"killed":{}}}"#, killswitch::is_killed())),
+        "kill_reset" => {
+            killswitch::reset();
+            Ok(r#"{"killed":false}"#.to_string())
+        }
+        "press_combo" => {
+            let combo = extract_str(body, "combo").unwrap_or_default();
+            win32::press_combo(&combo).map(|c| format!(r#"{{"combo":"{}"}}"#, json_escape(&c)))
+        }
+        "scroll" => {
+            let delta = extract_i32(body, "delta").unwrap_or(-120);
+            win32::scroll_wheel(delta).map(|d| format!(r#"{{"delta":{d}}}"#))
+        }
+        "right_click" => {
+            let x = extract_i32(body, "x").unwrap_or(0);
+            let y = extract_i32(body, "y").unwrap_or(0);
+            win32::click_ex(Point { x, y }, true, false).map(|s| format!(r#"{{"steps":{s}}}"#))
+        }
+        "double_click" => {
+            let x = extract_i32(body, "x").unwrap_or(0);
+            let y = extract_i32(body, "y").unwrap_or(0);
+            win32::click_ex(Point { x, y }, false, true).map(|s| format!(r#"{{"steps":{s}}}"#))
+        }
+        "drag" => {
+            let x1 = extract_i32(body, "x1").unwrap_or(0);
+            let y1 = extract_i32(body, "y1").unwrap_or(0);
+            let x2 = extract_i32(body, "x2").unwrap_or(0);
+            let y2 = extract_i32(body, "y2").unwrap_or(0);
+            win32::drag_between(Point { x: x1, y: y1 }, Point { x: x2, y: y2 })
+                .map(|s| format!(r#"{{"steps":{s}}}"#))
+        }
         "active_window" => Ok(format!(
             r#"{{"title":"{}","width":{},"height":{}}}"#,
             json_escape(&before.title),
@@ -203,6 +235,7 @@ fn handle_client(mut stream: TcpStream) {
 }
 
 fn main() {
+    killswitch::spawn_hotkey_watcher();
     let addr = "0.0.0.0:9095";
     let Ok(listener) = TcpListener::bind(addr) else {
         eprintln!("axion-win-bridge failed to bind {addr}");
